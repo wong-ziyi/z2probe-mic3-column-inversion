@@ -108,7 +108,7 @@ def test_builds_valid_html_with_all_five_panels(results, sub_l1, sub_l3):
     assert page.count('<section') == page.count('</section>') == 5
     assert page.count('<svg') == page.count('</svg>') and page.count('<svg') >= 6
     # Arms in canonical order, with the paired comparison and budget cap.
-    assert page.index('nominal_design') < page.index('gauss_newton_fixed_sweep') < page.index('active_d')
+    assert page.index('Nominal design prior') < page.index('Fixed-order sweep') < page.index('Closed-loop active D-optimal')
     assert '3,000' in page and 'Wins / ties / losses' in page
     # Self-contained: no external URL in src/href/import, no external fonts.
     assert not re.search(r'''(?:src|href)\s*=\s*["']?(?:https?:|//)''', page, re.I)
@@ -162,21 +162,24 @@ def test_raw_frames_without_valid_cost_metadata(results, settings):
     assert '<svg class="meter"' not in page
 
 
-def test_b8_and_must_report_lines_rendered_verbatim(results):
+def test_disclosures_use_reader_facing_language(results):
     page = _render(results)
     assert html.escape(dash.DEFAULT_DISCLOSURE, quote=True) in page
-    for line in dash.REQUIRED_MUST_REPORT:
+    for line in dash.REPORT_TEXT.values():
         assert html.escape(line, quote=True) in page
     # Missing in results.json -> still shown, from the protocol, and marked as such.
     bare = copy.deepcopy(results)
     bare.pop('must_report')
     bare.pop('disclosure')
     page2 = _render(bare)
-    for line in dash.REQUIRED_MUST_REPORT:
+    for line in dash.REPORT_TEXT.values():
         assert html.escape(line, quote=True) in page2
     assert 'absent from results.json' in page2
+    assert 'P-4' not in page and 'P-7' not in page
+    extra = dict(results, must_report=['[P-4] Additional caveat (B-8) about gauss_newton_fixed_sweep'])
+    assert 'Additional caveat' in _render(extra) and 'B-8' not in _render(extra)
     assert html.escape(dash.DEFAULT_DISCLOSURE, quote=True) in page2
-    assert 'design_dev' in page and '0123456789ab' in page and '0123456789abcdef0123' not in page
+    assert 'Development split' in page and '0123456789ab' in page and '0123456789abcdef0123' not in page
 
 
 def test_flags_seed10_style_caustic_outlier(results):
@@ -224,11 +227,11 @@ def test_missing_optional_fields_and_nan_metrics_do_not_crash(results):
     page = _render(r)
     assert 'NaN' not in page and 'nan<' not in page.lower() and 'inf<' not in page
     assert 'Paired comparison not available' in page
-    assert 'data-check="Arm-order invariance control" data-state="not_run"' in page
-    assert 'data-check="P-2 identity scan" data-state="not_run"' in page
+    assert 'data-check="Arm-order invariance control" data-state="unknown"' in page
+    assert 'data-check="Feature-leakage scan" data-state="na"' in page
     hyb = copy.deepcopy(r)                                         # with a learned arm, a missing P-2 scan warns
     hyb['runs'].append(_run(10, 'hybrid_gn_ml_residual', {}))
-    assert 'data-check="P-2 identity scan" data-state="warn"' in _render(hyb)
+    assert 'data-check="Feature-leakage scan" data-state="warn"' in _render(hyb)
     # A results file with no runs and no aggregates still renders all five panels.
     empty = _render(dict(level='L1', split='design_dev'))
     assert empty.count('class="panel"') == 5
@@ -308,7 +311,7 @@ SECRET_ANT = 'sk-' + 'ant-' + 'api03-SECRETBODY0123456789'
 
 
 def _state(page: str, check: str) -> str:
-    m = re.search(r'data-check="' + re.escape(check) + r'" data-state="([a-z_]+)"', page)
+    m = re.search(r'data-check="' + re.escape(html.escape(check)) + r'" data-state="([a-z_]+)"', page)
     assert m, check
     return m.group(1)
 
@@ -430,17 +433,17 @@ def test_mf4_l3_lift_only_from_l3_posterior(results, sub_l3):
 
 
 def test_mf5_split_labels_come_from_the_split_field(results, sub_l1, sub_l3):
-    for split, must, must_not in (('internal_holdback', 'sealed internal holdback', 'not a held-out result'),
-                                  ('calibration_dev', 'calibration split', 'sealed internal holdback'),
+    for split, must, must_not in (('internal_holdback', 'held-out practice columns', 'not a held-out result'),
+                                  ('calibration_dev', 'calibration split', 'held-out practice columns'),
                                   ('fresh_2027', 'unregistered split', 'not a held-out result')):
         r = copy.deepcopy(results)
         r['split'] = split
         page = _render(r)
-        assert must in page and must_not not in page and f'<b>{split}</b>' in page
+        assert must in page and must_not not in page and f'<b>{dash.split_label(split)}</b>' in page
     r = copy.deepcopy(results)
     r.pop('split')
     page = _render(r)
-    assert 'split unrecorded' in page and 'status unknown' in page and 'design_dev' not in page.split('id="p2"')[0]
+    assert '<b>unrecorded</b>' in page and 'status unknown' in page and 'design_dev' not in page.split('id="p2"')[0]
     assert dash.submission_split(dict(level='L1', seed=25)) == 'calibration_dev'
     assert dash.submission_split(dict(level='L3', seed=235)) == 'internal_holdback'
     assert dash.submission_split(dict(level='L2', seed=5)) == 'unregistered_seed'
@@ -449,15 +452,15 @@ def test_mf5_split_labels_come_from_the_split_field(results, sub_l1, sub_l3):
     groups = dash.group_submissions([sub_l3, hold, sub_l1])
     assert list(groups) == [('L1', 'design_dev'), ('L1', 'internal_holdback'), ('L3', 'design_dev')]
     page = _render(results, [sub_l3, hold, sub_l1])
-    heads = re.findall(r'class="subgroup" data-level="(L\d)" data-split="([a-z_]+)"', page)
-    assert heads == [('L1', 'design_dev'), ('L1', 'internal_holdback'), ('L3', 'design_dev')]
-    assert 'L1/design_dev: 1; L1/internal_holdback: 1; L3/design_dev: 1' in page
+    heads = re.findall(r'class="subgroup" data-level="(L\d)" data-split="([^"]+)"', page)
+    assert heads == [('L1', 'Development split'), ('L1', 'Unseen test split'), ('L3', 'Development split')]
+    assert 'L1/Development split: 1; L1/Unseen test split: 1; L3/Development split: 1' in page
 
 
 def test_mf6_governance_needs_literal_true(results):
     page = _render(results)
-    assert _state(page, 'Arm-order invariance control') == 'pass' and _state(page, 'P-2 identity scan') == 'pass'
-    assert _state(page, '/dev/shm hygiene') == 'pass' and _state(page, 'Gate G1 / cold cache') == 'pass'
+    assert _state(page, 'Arm-order invariance control') == 'pass' and _state(page, 'Feature-leakage scan') == 'pass'
+    assert _state(page, 'Temporary memory cleanup') == 'pass' and _state(page, 'Sandbox isolation & cold cache') == 'pass'
     r = copy.deepcopy(results)
     r['invariance_control']['passed'] = 'false'
     r['p2_identity_scan']['passed'] = 'true'
@@ -466,8 +469,8 @@ def test_mf6_governance_needs_literal_true(results):
     for run in r['runs']:
         run['gate_g1_verified'] = 'true'
     page = _render(r)
-    for check in ('Arm-order invariance control', 'P-2 identity scan', '/dev/shm hygiene', 'Gate G1 / cold cache',
-                  'Gate M1 timing'):
+    for check in ('Arm-order invariance control', 'Feature-leakage scan', 'Temporary memory cleanup', 'Sandbox isolation & cold cache',
+                  'Runtime budget check'):
         assert _state(page, check) == 'unknown', check
     assert 'UNKNOWN' in page and 'clean after run=unknown' in page
     f = copy.deepcopy(results)
@@ -477,8 +480,8 @@ def test_mf6_governance_needs_literal_true(results):
     f['runs'][0]['gate_g1_verified'] = False
     f['runs'][1].pop('status')
     page = _render(f)
-    assert _state(page, 'Arm-order invariance control') == 'fail' and _state(page, '/dev/shm hygiene') == 'unknown'
-    assert _state(page, 'Gate G1 / cold cache') == 'fail' and _state(page, 'Run status') == 'unknown'
+    assert _state(page, 'Arm-order invariance control') == 'fail' and _state(page, 'Temporary memory cleanup') == 'unknown'
+    assert _state(page, 'Sandbox isolation & cold cache') == 'fail' and _state(page, 'Run status') == 'unknown'
     assert _state(_render(dict(level='L1')), 'Run status') == 'not_run'
 
 
@@ -585,16 +588,81 @@ def test_calibrated_holdback_scores_and_raw_diagnostics(results):
     assert 'Calibrated · c = 3.044</td><td>0.8834</td><td>0.8997</td><td>0.8591</td><td>94.4%' in page
     assert '(worst 22.2%)' in page and '(worst 50.0%)' in page
     assert 'Raw · c = 1.0</td><td>0.8500</td><td>0.8600</td><td>0.8300</td><td>72.0%' in page
-    assert f'{arm}: 0.8834 score' in page and 'Raw diagnostics (c = 1.0) · Paired' in page
+    assert f'{dash.arm_label(arm)}: 0.8834 score' in page and 'Raw diagnostics (c = 1.0) · Paired' in page
     panel = page.split('id="p4"')[1].split('</section>')[0]
     assert panel.index('11.75 / 3.85 / 2.4') < panel.index('14.15 / 3.85 / 0.0')
     assert 'uninflated intervals are not yet calibrated' not in page
-    assert f'{arm} c = 3.044' in page and f'{arm} (22%)' in page
+    assert f'{dash.arm_label(arm)} c = 3.044' in page and f'{dash.arm_label(arm)} (22%)' in page
 
 
 def test_uncalibrated_dev_keeps_raw_scores_and_warning(results):
     results['arm_aggregates']['gauss_newton_fixed_sweep']['mean_calibrated_total'] = None
     page = _render(results)
-    assert 'gauss_newton_fixed_sweep: 0.850 score' in page
+    assert 'Fixed-order sweep: 0.850 score' in page
     assert 'uninflated intervals are not yet calibrated' in page
-    assert 'Calibrated · c' not in page and 'Locked c' not in page
+    assert 'Calibrated · c' not in page and 'Calibrated scale c' not in page
+
+
+@pytest.mark.parametrize('mismatch', [None, 'level', 'policy_sha256'])
+def test_cli_verification_receipts(results, tmp_path, mismatch):
+    receipt = dict(level=results['level'], policy_sha256=results['policy_sha256'], split='design_dev',
+                   invariance_control=results.pop('invariance_control'),
+                   p2_identity_scan=dict(status='absent', identities_found=[], n_rows=280, n_columns=10))
+    results.pop('p2_identity_scan')
+    results['split'] = 'internal_holdback'
+    if mismatch:
+        receipt[mismatch] = 'L2' if mismatch == 'level' else 'cd' * 32
+    main, checks, out = (tmp_path / name for name in ('main.json', 'checks.json', 'page.html'))
+    main.write_text(json.dumps(results), encoding='utf-8')
+    checks.write_text(json.dumps(receipt), encoding='utf-8')
+    assert dash.main(['--results', str(main), '--out', str(out), '--invariance-results', str(checks),
+                      '--p2-results', str(checks)]) == 0
+    page = out.read_text(encoding='utf-8')
+    for check in ('Arm-order invariance control', 'Feature-leakage scan'):
+        assert _state(page, check) == ('unknown' if mismatch else 'pass')
+    if mismatch:
+        assert 'mismatch' in page and 'bit-exact' not in page and '280 rows' not in page
+    else:
+        assert '2/2 bit-exact pairs, 0.000000 mm' in page and 'verified on the development split' in page
+        assert '0 algebraic identities across 280 rows (10 columns)' in page
+
+
+def test_receipt_precedence_and_invalid_evidence(results):
+    results['invariance_control']['passed'] = False
+    results['p2_identity_scan'] = dict(status='absent', identities_found=['identity'])
+    page = dash.build_html(results, invariance_results={'invariance_control': {'passed': True}},
+                           p2_results={'p2_identity_scan': {'passed': True}})
+    assert _state(page, 'Arm-order invariance control') == 'fail'
+    assert _state(page, 'Feature-leakage scan') == 'fail'
+    results.pop('invariance_control')
+    results.pop('p2_identity_scan')
+    page = _render(results, invariance_results={'invariance_control': True},
+                   p2_results={'p2_identity_scan': {'status': 'absent', 'identities_found': [], 'level': 'L2'}})
+    assert _state(page, 'Arm-order invariance control') == 'unknown'
+    assert _state(page, 'Feature-leakage scan') == 'unknown'
+
+
+@pytest.mark.parametrize('possible,clipped,low,valid,state', [
+    (None, 310, 0, 25044, 'info'), (0, 310, 0, 25044, 'info'), (None, 310, 86, 25044, 'warn'),
+    (280, 0, 0, 270, 'pass'), (280, 0, 0, 0, 'warn')])
+def test_l2_reader_labels_and_frame_counts(results, possible, clipped, low, valid, state):
+    arm = 'l2_rk4_static_fisher'
+    run = _run(110, arm, {})
+    report = dict(n_valid=valid, n_frames=5600, n_clipped_frames=clipped, n_low_count_frames=low)
+    if possible is not None:
+        report['n_possible'] = possible
+    run['policy_report'] = report
+    results.update(level='L2', split='internal_holdback', runs=[run], arm_aggregates={'l2_rk4_fixed_sweep': {}},
+                   paired_vs_fixed_sweep={arm: {'n_pairs': 1}}, disclosure='Digital-twin disclosure (B-8)',
+                   invariance_control=None, p2_identity_scan=None, gate_m1_timing_projection={'passes_serial_cap': True})
+    page = _render(results, atlas_arm=arm)
+    assert 'Open-loop Fisher (3D RK4)' in page and 'Fixed-order sweep (3D RK4)' in page
+    assert 'Paired against Fixed-order sweep' in page and 'Unseen test split' in page
+    assert _state(page, 'Feature-leakage scan') == 'na' and '>N/A<' in page
+    assert _state(page, 'Frames') == state
+    if state == 'info':
+        assert '>INFO<' in page and '310 camera-edge clipped frames safely masked out' in page
+    assert (f'{valid:,}/{possible:,}' if possible else f'{valid:,}') + ' valid observables' in page
+    for token in ('gauss_newton_fixed_sweep', arm, 'l2_rk4_fixed_sweep', 'B-8', 'B-5', 'R-5', 'P-2', 'P-4', 'P-7',
+                  'Gate G1', 'Gate M1', 'internal_holdback', 'NOT RUN', '/0'):
+        assert token not in page

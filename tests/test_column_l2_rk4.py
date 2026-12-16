@@ -1,6 +1,8 @@
 """Zero-seed tests of the Challenge 2.4 L2 (33-parameter) 3D-RK4 module (public nominal design and synthetic columns only)."""
 import json
 import math
+import shutil
+import sys
 from pathlib import Path
 
 import numba
@@ -37,6 +39,18 @@ def test_public_parameters_and_priors(model):
     assert len(rk.L1_INDEX) == 18
 
 
+_HAS_EDMORE_ORACLE = check.VENDOR.is_dir() and check.PYTHON.is_file()
+_HAS_BWRAP_ISOLATION = (
+    _HAS_EDMORE_ORACLE
+    and shutil.which('bwrap') is not None
+    and not Path(sys.prefix).resolve().is_relative_to(Path('/usr'))
+)
+
+
+@pytest.mark.skipif(
+    not _HAS_EDMORE_ORACLE,
+    reason='External Apache-2.0 EDMORE simulator (tem_twin3) not installed in this environment',
+)
 def test_nominal_rays_and_raster(model, designs):
     comparison = check.parity(model, *designs)
     rows = comparison['rows']
@@ -321,6 +335,10 @@ def test_l2_fixed_design_and_entrypoints(model, designs):
     assert callable(rk.l2_rk4_fixed_sweep) and callable(rk.l2_rk4_static_fisher) and callable(rk.solve)
 
 
+@pytest.mark.skipif(
+    not _HAS_BWRAP_ISOLATION,
+    reason='Requires bubblewrap (bwrap), a virtualenv outside /usr, and the external EDMORE simulator',
+)
 def test_bwrap_l2_nominal_and_static_fisher_sentinel():
     manifest = ci.ColumnSplitManifest.synthetic('L2', (977,))
     task = ci.ColumnInversionTask(manifest, max_steps=5000, max_acquisitions=140, timeout_s=600.0)

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "z2probe-mic3-column-inversion"
-version = "0.1.0"
-description = "Calibrated L1 and L2 electron-optical column inversion from camera images with an isolated evaluator and reviewer dashboard."
+version = "1.0.0"
+description = "Training-free smooth 3D ray-tracing inversion and split uncertainty calibration for 300 keV electron-optical columns (MLM3 Challenge 2.4, Team Z2 Probe)."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
