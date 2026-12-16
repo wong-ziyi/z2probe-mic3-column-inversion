@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Challenge 2.4 Reviewer Dashboards — Z2 Probe</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f6f8fa;
+      --card: #ffffff;
+      --border: #d0d7de;
+      --text: #1f2328;
+      --muted: #59636e;
+      --accent: #0969da;
+      --accent-soft: #ddf4ff;
+      --ok-bg: #dafbe1;
+      --ok-text: #116329;
+      --warn-bg: #fff8c5;
+      --warn-border: #d4a72c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 2rem 1rem 3rem;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    main {
+      max-width: 880px;
+      margin: 0 auto;
+    }
+    h1 {
+      margin: 0 0 0.35rem;
+      font-size: 1.65rem;
+    }
+    .subtitle {
+      margin: 0 0 1.25rem;
+      color: var(--muted);
+      font-size: 0.98rem;
+    }
+    .disclosure {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      border-radius: 8px;
+      padding: 0.85rem 1rem;
+      font-size: 0.9rem;
+      margin-bottom: 1.5rem;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 1rem;
+    }
+    .card {
+      display: block;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem;
+      text-decoration: none;
+      color: inherit;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .card:hover, .card:focus-visible {
+      border-color: var(--accent);
+      box-shadow: 0 4px 14px rgba(9, 105, 218, 0.12);
+      outline: none;
+    }
+    .tag {
+      display: inline-block;
+      padding: 0.15rem 0.5rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: var(--accent-soft);
+      color: var(--accent);
+      margin-bottom: 0.5rem;
+    }
+    .card h2 {
+      margin: 0.2rem 0 0.45rem;
+      font-size: 1.15rem;
+    }
+    .metric {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.92rem;
+      font-weight: 600;
+      color: var(--ok-text);
+      background: var(--ok-bg);
+      display: inline-block;
+      padding: 0.2rem 0.55rem;
+      border-radius: 6px;
+      margin-bottom: 0.65rem;
+    }
+    .meta {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    .cta {
+      margin-top: 0.85rem;
+      font-weight: 600;
+      color: var(--accent);
+      font-size: 0.92rem;
+    }
+    footer {
+      margin-top: 1.75rem;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Challenge 2.4 Reviewer Dashboards (Z2 Probe)</h1>
+    <p class="subtitle">Offline-capable, zero-CDN 5-panel inspection dashboards for frozen L1 and L2 unseen holdback evaluations (<code>n = 20</code> columns each, <code>0 / 40</code> below <code>0.50</code>).</p>
+
+    <div class="disclosure">
+      <strong>Digital-twin disclosure:</strong> Every column image, transfer map, and hidden truth value comes from the pinned upstream EDMORE / <code>emtwin</code> <code>ColumnOracle</code> digital twin (commit <code>82263a15</code>, internal parity against an unvalidated reference simulator). No physical Titan 300 or JEOL hardware transfer is claimed or measured, and paired bootstrap 95% confidence intervals spanning zero remain uncertain at <code>n = 20</code>.
+    </div>
+
+    <div class="grid">
+      <a class="card" id="card-l1" href="l1_holdback_review.html">
+        <span class="tag">Projection Column · L1</span>
+        <h2>L1 Unseen Holdback (Seeds 30–49)</h2>
+        <div class="metric">L1 18p · Cal 0.8954 · 39.60/3,000 acq</div>
+        <p class="meta">Default <code>gauss_newton_static_fisher_order</code> (locked <code>c = 3.3190</code>, <code>1.32%</code> budget). Compare calibrated/raw scores, axial errors, and per-episode hidden-truth reveals across <code>n = 20</code> holdback columns.</p>
+        <div class="cta">Open L1 Dashboard (press 1) →</div>
+      </a>
+
+      <a class="card" id="card-l2" href="l2_holdback_review.html">
+        <span class="tag">Full Upper + Lower Column · L2</span>
+        <h2>L2 Unseen Holdback (Seeds 130–149)</h2>
+        <div class="metric">L2 33p · Cal 0.8771 · 49.50/3,000 acq</div>
+        <p class="meta">Default <code>l2_rk4_static_fisher</code> (locked <code>c = 2.9135</code>, <code>1.65%</code> budget, <code>99.7%</code> calibrated coverage). Inspect 33-parameter reconstructions and step-by-step diagnostics across <code>n = 20</code> holdback columns.</p>
+        <div class="cta">Open L2 Dashboard (press 2) →</div>
+      </a>
+    </div>
+
+    <footer>
+      Z2 Probe · Machine Learning for Microscopy Hackathon 3 · Press <code>1</code> for L1 or <code>2</code> for L2 · MIT License (own repository code).
+    </footer>
+  </main>
+  <script>
+    (function () {
+      document.addEventListener("keydown", function (ev) {
+        if (ev.metaKey || ev.ctrlKey || ev.altKey) { return; }
+        if (ev.key === "1") {
+          var l1 = document.getElementById("card-l1");
+          if (l1) { l1.click(); }
+        } else if (ev.key === "2") {
+          var l2 = document.getElementById("card-l2");
+          if (l2) { l2.click(); }
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
