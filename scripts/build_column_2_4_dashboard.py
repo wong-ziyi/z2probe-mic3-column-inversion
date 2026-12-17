@@ -57,11 +57,11 @@ ARM_LABELS = {
     'l3_rk4_static_fisher': 'Open-loop Fisher (L3 3D RK4)',
 }
 ARM_ROLE = {'nominal_design': 'no-iteration context', 'linear_one_step': 'simple baseline',
-            'gauss_newton_fixed_sweep': 'pure-physics comparator', 'gauss_newton_static_fisher_order':
-            'feedback-isolation control', 'gauss_newton_active_d_optimal': 'active D-optimal',
-            'gauss_newton_active_a_optimal': 'active A-optimal', 'hybrid_gn_ml_residual': 'physics + ML hybrid',
+            'gauss_newton_fixed_sweep': 'fixed-order sweep', 'gauss_newton_static_fisher_order':
+            'open-loop Fisher', 'gauss_newton_active_d_optimal': 'active D-optimal',
+            'gauss_newton_active_a_optimal': 'active A-optimal', 'hybrid_gn_ml_residual': 'kernel-ridge hybrid',
             'l2_rk4_fixed_sweep': '3D RK4 baseline', 'l2_rk4_static_fisher': '3D RK4 open-loop Fisher',
-            'l3_rk4_fixed_sweep': 'L3 3D RK4 fallback deployment', 'l3_rk4_static_fisher': 'L3 3D RK4 comparator'}
+            'l3_rk4_fixed_sweep': 'L3 3D RK4 deployed sweep', 'l3_rk4_static_fisher': 'L3 3D RK4 Fisher comparator'}
 ARM_COLOR = {'nominal_design': '#9aa1ab', 'linear_one_step': '#b07aa1', 'gauss_newton_fixed_sweep': '#2f6fb0',
              'gauss_newton_static_fisher_order': '#59a14f', 'gauss_newton_active_d_optimal': '#e07b29',
              'gauss_newton_active_a_optimal': '#c4512e', 'hybrid_gn_ml_residual': '#6b5bb5',
@@ -1229,7 +1229,7 @@ def audit_items(results: dict, invariance_results: dict | None = None,
     elif any(canon_arm(r.get('arm')) == 'hybrid_gn_ml_residual' for r in runs):
         items.append(('warn', 'NOT RUN', scan, 'No leakage scan recorded for the learned ML arm.'))
     else:
-        items.append(('na', None, scan, 'Not applicable — pure-physics solver (no learned ML arm evaluated)'))
+        items.append(('na', None, scan, 'Not applicable — physics-informed Bayesian solver (no separate ML warm-start arm evaluated)'))
     leaked = results.get('shm_leaked_after')
     clean = results.get('shm_clean_after')
     n_leak = len(leaked) if isinstance(leaked, list) else None
@@ -1845,7 +1845,7 @@ def build_unified_html(repo_root: Path, figures_dir: Path | None = None) -> str:
              f'{100*agg_get(l3_hb, "nominal_design", "mean_calibrated_coverage_2sigma"):.1f}% '
              f'({100*agg_get(l3_hb, "nominal_design", "worst_column_calibrated_coverage_2sigma"):.1f}%)',
              ident_str(l3_hb, 'nominal_design', 2), False),
-            ('Level 3', 'Fixed-order sweep (deployed fallback)', _l3_design_cell(l3_fs),
+            ('Level 3', 'Deployed balanced sweep', _l3_design_cell(l3_fs),
              cal_cell(l3_cal_rec, {}, l3_hb, l3_fs), f'{l3_fs_cal:.4f}',
              f'{l3_fs_raw:.4f} / {l3_fs_z:.3f} mm',
              f'{l3_fs_cov:.1f}% ({l3_fs_mincov:.1f}%)', l3_fs_id, True),
@@ -2062,7 +2062,7 @@ def build_unified_html(repo_root: Path, figures_dir: Path | None = None) -> str:
     fig0_card = (
         f'<figure class="fig-card"><img src="{fig_imgs["fig0_column_architecture.png"]}" '
         f'alt="Blind evaluator architecture and 3D RK4 pipeline">'
-        f'<figcaption>Training-free 3D ray-tracing pipeline across the blind evaluator wall (zero neural weights).</figcaption></figure>'
+        f'<figcaption>Physics-informed Bayesian 3D ray-tracing pipeline across the blind evaluator wall (3 learned calibration scalars, no large neural checkpoints).</figcaption></figure>'
     ) if 'fig0_column_architecture.png' in fig_imgs else ''
     fig1_card = (
         f'<figure class="fig-card"><img src="{fig_imgs["fig1_l1_holdback_and_s1.png"]}" '
@@ -2081,13 +2081,13 @@ def build_unified_html(repo_root: Path, figures_dir: Path | None = None) -> str:
         f'<div class="kpi">'
         f'<div class="kpi-lbl">Level 3 Unseen (n = 20)</div>'
         f'<div class="kpi-val">{l3_fs_cal:.4f}</div>'
-        f'<div class="kpi-sub">52 parameters · Fixed-order sweep fallback (c = {l3_fs_c:.4f}) · '
+        f'<div class="kpi-sub">52 parameters · Deployed balanced sweep (c = {l3_fs_c:.4f}) · '
         f'{l3_fs_z:.3f} mm axial · {l3_fs_cov:.1f}% cov · Comparator Fisher {l3_sf_cal:.4f}</div>'
         f'</div>'
     ) if has_l3 else ''
     rob_val = '60 / 60 &gt; 0.50' if has_l3 else '40 / 40 &gt; 0.50'
-    rob_sub = ('Every unseen Level 1, Level 2, and Level 3 column clears 0.50 · 0 pretrained neural weights required'
-               if has_l3 else 'Every unseen Level 1 and Level 2 column clears 0.50 · 0 pretrained neural weights required')
+    rob_sub = ('Every unseen Level 1, Level 2, and Level 3 column clears 0.50 · 3 split-calibrated scalars, no large checkpoints'
+               if has_l3 else 'Every unseen Level 1 and Level 2 column clears 0.50 · 2 split-calibrated scalars, no large checkpoints')
     eff_val = '1.32% – 1.77%' if has_l3 else '1.32% – 1.65%'
     eff_sub = ('39.60 (L1), 49.50 (L2), 53.033 (L3) out of 3,000 weighted acquisitions'
                if has_l3 else '39.60 (Level 1) and 49.50 (Level 2) out of 3,000 weighted acquisitions')
@@ -2109,7 +2109,7 @@ def build_unified_html(repo_root: Path, figures_dir: Path | None = None) -> str:
   <section id="tab-level3" class="panel">
     <div class="card">
       <h2>Level 3 Unseen Columns (52 Full-Column Parameters · Columns 230–249 · 53.033 Acquisitions / 1.77%)</h2>
-      <p>Training-free 3D ray tracing extends across all 52 parameters (adding upstream C1/C2 lenses, C2 aperture current, gun deflector, and 9 lens hysteresis parameters) using 53.033 out of 3,000 weighted acquisitions (1.77%). Pre-specified calibration selection chose fixed-order sweeps (c = {l3_fs_c:.4f}), reaching <strong>{l3_fs_cal:.4f}</strong> calibrated ({l3_fs_raw:.4f} raw, {l3_fs_z:.3f} mm axial error, {l3_fs_hyst:.5f} hysteresis MAE, {l3_fs_upst:.3f} upstream norm MAE, {l3_fs_cov:.1f}% coverage, 22.65/19.05/10.30 calibrated well/coarse/not, {l3_fs_conv}/20 converged, 20/20 above 0.50, 0 time-limit stops). Side-by-side open-loop Fisher comparator (c = {l3_sf_c:.4f}) reached {l3_sf_cal:.4f} calibrated ({l3_sf_raw:.4f} raw, {l3_sf_z:.3f} mm axial error, {l3_sf_hyst:.5f} hysteresis MAE, {l3_sf_cov:.1f}% coverage, {l3_sf_id} well/coarse/not, {l3_sf_conv}/20 converged, 20/20 above 0.50).</p>
+      <p>Physics-informed Bayesian 3D ray tracing extends across all 52 parameters (adding upstream C1/C2 lenses, C2 aperture current, gun deflector, and 9 lens hysteresis parameters) using 53.033 out of 3,000 weighted acquisitions (1.77%). Pre-specified calibration selection chose fixed-order sweeps (c = {l3_fs_c:.4f}), reaching <strong>{l3_fs_cal:.4f}</strong> calibrated ({l3_fs_raw:.4f} raw, {l3_fs_z:.3f} mm axial error, {l3_fs_hyst:.5f} hysteresis MAE, {l3_fs_upst:.3f} upstream norm MAE, {l3_fs_cov:.1f}% coverage, 22.65/19.05/10.30 calibrated well/coarse/not, {l3_fs_conv}/20 converged, 20/20 above 0.50, 0 time-limit stops). Side-by-side open-loop Fisher comparator (c = {l3_sf_c:.4f}) reached {l3_sf_cal:.4f} calibrated ({l3_sf_raw:.4f} raw, {l3_sf_z:.3f} mm axial error, {l3_sf_hyst:.5f} hysteresis MAE, {l3_sf_cov:.1f}% coverage, {l3_sf_id} well/coarse/not, {l3_sf_conv}/20 converged, 20/20 above 0.50).</p>
       {l3_hm_svg}
     </div>
 
@@ -2328,7 +2328,7 @@ footer {{ border-top:1px solid var(--line); padding:18px 0 32px; font-size:12.5p
 
     <div class="card">
       <h2>Central Finding: The Accuracy–Calibration Trap</h2>
-      <p>On 20 unseen Level 1 columns, closed-loop active probing (H1) achieves the lowest raw axial error ({l1_ac_z:.3f} mm, {l1_red_ac:.1f}% below fixed sweeps; raw score {l1_ac_raw:.3f}). However, one calibration outlier (Column 29, where partial-data refits selected a high-excitation double-crossover caustic block with chi-squared per valid residual 1983.3) inflates its calibration multiplier 6.4x above leave-one-out (3.711 to 23.836, 7.2x static Fisher), cutting its calibrated score to {l1_ac_cal:.3f}. Open-loop Schur-complement Fisher ordering (H2) avoids that tail jump, leading both Level 1 ({l1_sf_cal:.3f}) and Level 2 ({l2_sf_cal:.3f}) with zero neural training weights.{trap_l3_note}</p>
+      <p>On 20 unseen Level 1 columns, closed-loop active probing (H1) achieves the lowest raw axial error ({l1_ac_z:.3f} mm, {l1_red_ac:.1f}% below fixed sweeps; raw score {l1_ac_raw:.3f}). However, one calibration outlier (Column 29, where partial-data refits selected a high-excitation double-crossover caustic block with chi-squared per valid residual 1983.3) inflates its calibration multiplier 6.4x above leave-one-out (3.711 to 23.836, 7.2x static Fisher), cutting its calibrated score to {l1_ac_cal:.3f}. Open-loop Schur-complement Fisher ordering (H2) avoids that tail jump, leading both Level 1 ({l1_sf_cal:.3f}) and Level 2 ({l2_sf_cal:.3f}) using only 3 split-calibrated scalars (no large neural checkpoints).{trap_l3_note}</p>
       {trap_svg}
     </div>
 
@@ -2400,7 +2400,7 @@ footer {{ border-top:1px solid var(--line); padding:18px 0 32px; font-size:12.5p
   <section id="tab-level2" class="panel">
     <div class="card">
       <h2>Level 2 Unseen Columns (33 Full-Column Parameters · Columns 130–149 · 49.50 Acquisitions)</h2>
-      <p>Training-free 19-ray 3D RK4 scales across all 33 condenser, objective, diffraction, intermediate, projector, and deflector parameters using 1.65% of the budget. Open-loop Fisher (H2, scale x2.913) reaches <strong>{l2_sf_cal:.3f}</strong> calibrated (median 0.892, all 20 above 0.50), cutting axial error 3.0x below blueprint ({l2_nom_z:.3f} to {l2_sf_z:.3f} mm, median {l2_sf_zmed:.3f} mm) and achieving {l2_sf_rot:.3f}° deflector rotation accuracy with {l2_sf_cov:.1f}% coverage (worst column {l2_sf_mincov:.1f}%).</p>
+      <p>Physics-informed Bayesian 19-ray 3D RK4 scales across all 33 condenser, objective, diffraction, intermediate, projector, and deflector parameters using 1.65% of the budget. Open-loop Fisher (H2, scale x2.913) reaches <strong>{l2_sf_cal:.3f}</strong> calibrated (median 0.892, all 20 above 0.50), cutting axial error 3.0x below blueprint ({l2_nom_z:.3f} to {l2_sf_z:.3f} mm, median {l2_sf_zmed:.3f} mm) and achieving {l2_sf_rot:.3f}° deflector rotation accuracy with {l2_sf_cov:.1f}% coverage (worst column {l2_sf_mincov:.1f}%).</p>
       {l2_hm_svg}
     </div>
 
@@ -2445,7 +2445,7 @@ footer {{ border-top:1px solid var(--line); padding:18px 0 32px; font-size:12.5p
           <p>Partial-data refits selected a high-excitation double-crossover caustic block (chi-squared per valid residual 1983.3), pushing the pooled nearest-rank 95th-percentile residual ratio (rank 171 of 180; maximum 106.4) 6.4x above leave-one-out (3.711 to 23.836) and reversing active probing's calibrated score from 0.919 raw to 0.831.</p>
         </div>
         <div class="audit-item">
-          <span class="tag tag-warn">Regime II · Non-Converged Cap</span>
+          <span class="tag tag-warn">Regime II (Col 30) · Non-Converged (Col 33)</span>
           <h3>Level 1 Unseen Columns 30 &amp; 33</h3>
           <p>Column 30 converged to a Regime II sliding-column axial minimum (score 0.649, 22.2% coverage, 1.748 mm axial error, chi-squared per valid residual 0.80), whereas Column 33 reached the 30-iteration budget cap without converging (score 0.681, 27.8% coverage, 1.409 mm, chi-squared per valid residual 17.62).</p>
         </div>
@@ -2497,8 +2497,8 @@ footer {{ border-top:1px solid var(--line); padding:18px 0 32px; font-size:12.5p
     <div class="card">
       <h2>Scope, Provenance, Empirical Limits &amp; Offline CPU Reproduction</h2>
       <p>All measurements come from the simulated 300 keV EDMORE/emtwin digital twin; transfer to physical Titan 300 or JEOL columns (including detector point-spread functions, thermal drift, and minor-loop hysteresis) remains future work. At n = 20 unseen columns per level, Fisher-vs-fixed paired raw confidence intervals span zero (Level 1 static -0.039 to +0.059, active -0.013 to +0.075; Level 2 axial -0.140 to +0.346 mm, raw score -0.018 to +0.059, calibrated total 13/20 wins with two-sided sign test p = 0.26). Deployed coverage trails nominal on Level 3 (88.9%, min 53.8%) and Level 1 (92.5%, min 22.2%), while Level 2's 99.7% coverage reflects two calibration columns lifting scale from leave-one-out 1.65/1.93 to 2.913. {l3_limit_sentence}</p>
-      <p><strong>Provenance &amp; attribution:</strong> All Challenge 2.4 solvers (Levels 1–3), smooth 3D RK4 models, Fisher ordering, split calibration, solve.py adapter, unseen benchmarks, figures, GIFs, dashboard, report, and video were built Dec 15–17; the generic subprocess-isolation shell (evaluator.py, episode.py, instrument.py, log.py, tasks.py, tools.py) comes from our pre-hackathon MIT-licensed preparation framework. External Apache-2.0 simulators (EDMORE 82263a15 &amp; MLM3_Challenges 7043f1dd) are never vendored; companion video narration uses open-source IndexTTS 2.5 (Apache-2.0) in Member 1's voice (audio only). Team Z² Probe directed design, validation, and submission decisions with AI coding and editorial assistants.</p>
-      <pre>make install        # Install MIT package &amp; pytest (CPU only, 0 neural model weights)
+      <p><strong>Provenance &amp; attribution:</strong> All Challenge 2.4 solvers (Levels 1–3), smooth 3D RK4 models, Fisher ordering, split calibration, solve.py adapter, unseen benchmarks, figures, GIFs, dashboard, report, and video were built Dec 15–17; the generic subprocess-isolation shell (evaluator.py, episode.py, instrument.py, log.py, tasks.py, tools.py) comes from our pre-hackathon MIT-licensed preparation framework. External Apache-2.0 simulators (EDMORE 82263a15 &amp; MLM3_Challenges 7043f1dd) are never vendored; companion video narration uses open-source IndexTTS 2.5 (Apache-2.0) in the team leader's voice (audio only). Team Z² Probe directed design, validation, and submission decisions with AI coding, review, and editorial assistants.</p>
+      <pre>make install        # Install MIT package &amp; pytest (CPU only, 3 split-calibrated scalars)
 make replay         # Verify solve.py CLI &amp; rebuild this HTML dashboard offline (&lt; 5 s)
 make verify-stats   # Cross-check headline stats + lockfile parity + mutation checks (&lt; 1 s)
 make test           # Run offline unit, adapter, 3D RK4 &amp; dashboard tests</pre>

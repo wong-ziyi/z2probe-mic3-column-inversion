@@ -126,6 +126,9 @@ def compute_metrics(archives: dict[str, Any]) -> dict[str, Any]:
         "l1_s1_sta": float(l1_s1["gauss_newton_static_fisher_order"]["mean_total"]),
         "l1_s1_sta_z": float(l1_s1["gauss_newton_static_fisher_order"]["mean_axial_z_mae_mm"]),
         "l1_v3_sta_z": float(l1_v3["gauss_newton_static_fisher_order"]["mean_axial_z_mae_mm"]),
+        "l1_v3_hybrid_n": int(l1_v3["hybrid_gn_ml_residual"]["n_completed"]),
+        "l1_v3_hybrid_total": float(l1_v3["hybrid_gn_ml_residual"]["mean_total"]),
+        "l1_v3_hybrid_z": float(l1_v3["hybrid_gn_ml_residual"]["mean_axial_z_mae_mm"]),
         "http_l1_score": float(http_dual["l1_seed11_http"]["oracle_score_http"]["total"]),
         "http_l2_score": float(http_dual["l2_seed110_http"]["oracle_score_http"]["total"]),
         "http_l3_score": float(http_l3["l3_seed210_http"]["oracle_score_http"]["total"]),
@@ -176,7 +179,7 @@ def verify(archives: dict[str, Any], readme_text: str | None = None) -> list[str
     if abs(m["l3_lock_c"] - m["l3_cal_fixed_c"]) > 1e-12:
         errs.append(f"L3 lock mismatch: lock={m['l3_lock_c']} vs cal={m['l3_cal_fixed_c']}")
 
-    # 2. Core quantitative invariants (45 checks across L1, L2, and L3; 60/60 > 0.50)
+    # 2. Core quantitative invariants (48 checks across L1, L2, and L3; 60/60 > 0.50)
     checks = [
         ("l1_hb_nom", 0.402, 1e-3),
         ("l1_hb_fix", 0.883, 1e-3),
@@ -193,6 +196,9 @@ def verify(archives: dict[str, Any], readme_text: str | None = None) -> list[str
         ("l1_s1_sta", 0.948, 1e-3),
         ("l1_s1_sta_z", 0.229, 1e-3),
         ("l1_v3_sta_z", 0.222, 1e-3),
+        ("l1_v3_hybrid_n", 10, 0.0),
+        ("l1_v3_hybrid_total", 0.945, 1e-3),
+        ("l1_v3_hybrid_z", 0.262, 1e-3),
         ("http_l1_score", 0.905, 1e-3),
         ("http_l2_score", 0.892, 1e-3),
         ("http_l3_score", 0.824, 1e-3),
@@ -228,6 +234,8 @@ def verify(archives: dict[str, Any], readme_text: str | None = None) -> list[str
         val = m[name]
         if abs(val - expected) > tol:
             errs.append(f"metric_drift:{name}:got={val:.6f}:expected={expected}")
+    if archives["l1_v3"].get("split") != "design_dev":
+        errs.append(f"split_mismatch:l1_v3:got={archives['l1_v3'].get('split')}:expected=design_dev")
     if not (m["l1_all_gt_050"] and m["l2_all_gt_050"] and m["l3_all_gt_050"] and m["l3_sta_all_gt_050"]):
         errs.append("invariant_fail:not_all_60_unseen_above_0.50")
     if not (m["l1_hb_act_raw"] > m["l1_hb_sta"] and m["l1_hb_sta"] > m["l1_hb_act_cal"]):
@@ -274,6 +282,7 @@ def verify(archives: dict[str, Any], readme_text: str | None = None) -> list[str
         # Verify exact named table rows so numbers cannot drift across rows
         row_checks = [
             ("L1_static_row", "| **Static Fisher (H2, *deployed*)** |", [f"{m['l1_v3_sta_z']:.3f}", f"{m['l1_cal_static_c']:.3f}", f"{m['l1_hb_sta']:.3f}", f"{m['l1_hb_sta_z']:.3f}"]),
+            ("L1_hybrid_row", "| Kernel-ridge hybrid *(design only)* |", [f"{m['l1_v3_hybrid_total']:.3f}", f"{m['l1_v3_hybrid_z']:.3f}"]),
             ("L2_static_row", "| **Static Fisher (H2, *deployed*)** | 0.876", [f"{m['l2_cal_static_c']:.3f}", f"{m['l2_hb_sta']:.3f}", f"{m['l2_hb_sta_z']:.3f}"]),
             ("L3_fixed_row", "| **Fixed sweep (*deployed via calibration*)** |", [f"{m['l3_freeze_fix']:.3f}", f"{m['l3_freeze_fix_z']:.3f}", f"{m['l3_cal_fixed_c']:.3f}", f"{m['l3_hb_fix']:.3f}", f"{m['l3_hb_fix_hyst']:.5f}"]),
         ]
@@ -291,7 +300,7 @@ def verify(archives: dict[str, Any], readme_text: str | None = None) -> list[str
 
 
 def run_mutation_tests(archives: dict[str, Any], readme_text: str | None) -> list[str]:
-    """Fail-closed self-test: confirm 4 targeted L1/L2/L3 mutations are caught."""
+    """Fail-closed self-test: confirm 5 targeted L1/L2/L3/ML mutations are caught."""
     failures: list[str] = []
 
     # Mutation 1: corrupt L2 calibrated score in archive
@@ -317,6 +326,16 @@ def run_mutation_tests(archives: dict[str, Any], readme_text: str | None) -> lis
         bad_readme = readme_text.replace("0.782", "0.999")
         if not verify(archives, bad_readme):
             failures.append("mutation_4_escaped:readme_number_drift_not_caught")
+
+    # Mutation 5: corrupt L1 design kernel-ridge hybrid baseline & split in archive
+    m5 = copy.deepcopy(archives)
+    m5["l1_v3"]["arm_aggregates"]["hybrid_gn_ml_residual"]["mean_total"] = 0.900
+    if not verify(m5, readme_text):
+        failures.append("mutation_5_escaped:l1_hybrid_ml_corruption_not_caught")
+    m5b = copy.deepcopy(archives)
+    m5b["l1_v3"]["split"] = "internal_holdback"
+    if not verify(m5b, readme_text):
+        failures.append("mutation_5b_escaped:l1_v3_split_corruption_not_caught")
 
     return failures
 
@@ -353,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     print(
-        f"VERIFY_STATS_OK archives={len(ARCHIVE_PATHS)} checks=45 "
+        f"VERIFY_STATS_OK archives={len(ARCHIVE_PATHS)} checks=48 "
         f"readme_checked={readme_text is not None} mutation_test={args.mutation_test}"
     )
     return 0
