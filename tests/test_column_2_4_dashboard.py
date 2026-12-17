@@ -7,6 +7,8 @@ import importlib.util
 import json
 import math
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -666,3 +668,45 @@ def test_l2_reader_labels_and_frame_counts(results, possible, clipped, low, vali
     for token in ('gauss_newton_fixed_sweep', arm, 'l2_rk4_fixed_sweep', 'B-8', 'B-5', 'R-5', 'P-2', 'P-4', 'P-7',
                   'Gate G1', 'Gate M1', 'internal_holdback', 'NOT RUN', '/0'):
         assert token not in page
+
+
+def test_l3_holdback_single_level_render():
+    hb_path = ROOT / 'bench' / 'results' / '2026-12-17-column-2-4-l3-holdback' / 'results.json'
+    if not hb_path.is_file():
+        pytest.skip('Level 3 holdback archive absent in checkout')
+    hb3 = json.loads(hb_path.read_text(encoding='utf-8'))
+    page = dash.build_html(hb3)
+    assert dash.html_findings(page) == []
+    for needle in ('0.7817', '0.7973', '22.65', '19.05', '10.3', '53.03', '1.77%', '1.007',
+                   'Fixed-order sweep (L3 3D RK4)', 'Open-loop Fisher (L3 3D RK4)'):
+        assert needle in page, needle
+    for banned in ('id="l3-no-claim"', 'L3 lift not claimed', 'l3_rk4_fixed_sweep', 'l3_rk4_static_fisher',
+                   'internal_holdback', 'B-8', 'P-4', 'Gate G1'):
+        assert banned not in page, banned
+
+
+def test_unified_dashboard_includes_l3_v11():
+    hb_l1 = ROOT / 'bench' / 'results' / '2026-12-16-column-2-4-l1-holdback' / 'results.json'
+    hb_l2 = ROOT / 'bench' / 'results' / '2026-12-16-column-2-4-l2-holdback' / 'results.json'
+    hb_l3 = ROOT / 'bench' / 'results' / '2026-12-17-column-2-4-l3-holdback' / 'results.json'
+    if not (hb_l1.is_file() and hb_l2.is_file() and hb_l3.is_file()):
+        pytest.skip('Full L1/L2/L3 holdback archives absent in checkout')
+    page = dash.build_unified_html(ROOT)
+    assert dash._unified_html_check(page) == []
+    for needle in ('0.7817', '0.7973', '22.65 / 19.05 / 10.30', '60 / 60', '53.033', '1.77%',
+                   '1.0067', 'v1.1.0', 'tab-level3', 'tbl-l3',
+                   '0.229 mm axial error vs. 0.222 mm at 0.01 s',
+                   '200 Unseen Isolated Runs', 'nearest-rank 95th-percentile',
+                   'Comparator Time Limits', 'evaluator.py, episode.py, instrument.py, log.py, tasks.py, tools.py',
+                   '201.4 s, 0.905', '230.9 s, 0.892', '280.2 s, 0.824'):
+        assert needle in page, needle
+    for banned in ('returns blueprint values', 'L3 lift not claimed', 'l3_rk4_fixed_sweep',
+                   'l3_rk4_static_fisher', 'internal_holdback', 'calibration_dev', 'design_dev', 'Gate G1',
+                   'Wave-1 Host Load', 'Zero-oracle', 'Resolved Failure Regimes', 'vs. 0.229 mm'):
+        assert banned not in page, banned
+    scripts = re.findall(r'<script>(.*?)</script>', page, re.S)
+    assert len(scripts) == 1
+    node = shutil.which('node')
+    if node is not None:
+        proc = subprocess.run([node, '--check'], input=scripts[0].encode('utf-8'), capture_output=True)
+        assert proc.returncode == 0, proc.stderr.decode('utf-8', 'replace')

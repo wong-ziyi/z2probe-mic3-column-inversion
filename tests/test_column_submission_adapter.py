@@ -707,7 +707,7 @@ def test_seed_guard_refuses_salt(monkeypatch):
 class _FakeModules:
     """Stands in for mlm3.column_oracle[.twin|.client]; records constructor calls, opens nothing real."""
 
-    def __init__(self, server_seed=60, client_kw=None, effective_timeout=None):
+    def __init__(self, server_seed=60, client_kw=None, effective_timeout=None, server_level='L2'):
         self.calls = []
         fake = self
 
@@ -719,7 +719,7 @@ class _FakeModules:
         class ColumnClient(_IdentityColumn):
             def __init__(self, host='127.0.0.1', port=8790, timeout=120.0):
                 fake.calls.append(('ColumnClient', host, port, timeout))
-                super().__init__('L2', server_seed, **(client_kw or {}))
+                super().__init__(server_level, server_seed, **(client_kw or {}))
                 self.timeout = timeout if effective_timeout is None else effective_timeout
 
         def open_titan(level='L1', seed=3, prefer='edmore', host='127.0.0.1', port=7524):
@@ -1391,11 +1391,73 @@ def test_locked_l2_receipt(solver):
     assert lock['calibration_c']['L2'] == receipt['calibration_c_by_arm'][arm] == 2.9134793674407256
 
 
+def test_locked_l3_receipt(solver):
+    raw = (REPO / 'bench/results/2026-12-17-column-2-4-l3-calibration/calibration_c_receipt.json').read_bytes()
+    receipt = json.loads(raw)
+    lock = json.loads(solver.CALIBRATION_FILE.read_text())
+    provenance = lock['l3_provenance']
+    assert provenance['receipt_sha256'] == hashlib.sha256(raw).hexdigest()
+    assert provenance['frozen_commit'] == '9453eb0e3f716afcd4e890dc95b48675850f2122' == receipt['commit']
+    assert provenance['policy_sha256'] == receipt['policy_sha256']
+    assert provenance['max_acquisitions'] == receipt['max_acquisitions'] == 150
+    assert provenance['selected_arm'] == 'l3_rk4_fixed_sweep'
+    assert provenance['fallback_triggered_on_calibration'] is True
+    assert lock['uncalibrated_nominal_only_levels'] == []
+    assert lock['calibration_c_by_arm_L3'] == receipt['calibration_c_by_arm']
+    arm = lock['default_arms']['L3']
+    assert arm == solver.DEFAULT_ARM_L3 == 'l3_rk4_fixed_sweep'
+    assert lock['calibration_c']['L3'] == receipt['calibration_c_by_arm'][arm] == 1.0067391996880706
+
+
+@pytest.mark.parametrize('extra, arm, factor', [
+    ([], 'l3_rk4_fixed_sweep', 1.0067391996880706),
+    (['--arm', 'l3_rk4_static_fisher'], 'l3_rk4_static_fisher', 1.5885718170529144),
+    (['--arm', 'nominal_design'], 'nominal_design', 1.1024985862266028),
+])
+def test_organiser_command_l3_secret_seed_mock(solver, tmp_path, monkeypatch, extra, arm, factor):
+    out = tmp_path / 'L3_1234.json'
+    real_replace = solver.os.replace
+    writes = []
+    fake_l3 = _FakeModules(server_seed=1234, server_level='L3')
+
+    def record(src, dst):
+        assert Path(src).parent == out.parent and Path(dst) == out
+        writes.append(validate_submission_payload(json.loads(Path(src).read_text())))
+        real_replace(src, dst)
+
+    run = adapter.run_native_policy
+
+    def mock_run(policy, env):
+        assert policy is load_policy_entrypoint(f'mic_agent.policies.column_l3:{arm}')
+        return run(lambda facade: _raw_estimates('L3', ratio=0.08), env)
+
+    monkeypatch.setattr(
+        adapter, 'open_native_backend',
+        lambda *args, **kwargs: open_native_backend(*args, **kwargs, import_module=fake_l3),
+    )
+    monkeypatch.setattr(adapter, 'run_native_policy', mock_run)
+    monkeypatch.setattr(solver.os, 'replace', record)
+    assert solver.main(['--level', 'L3', '--seed', '1234', '--url', 'http://127.0.0.1:8790',
+                        '--out', str(out), '--team', 'name', *extra]) == 0
+    assert fake_l3.calls == [('ColumnClient', '127.0.0.1', 8790, 600.0)]
+    assert len(writes) == 2
+    for data in writes:
+        assert data['team'] == 'name' and data['seed'] == 1234 and data['level'] == 'L3'
+        assert data['images'] == data['acquisitions'] == 0 and isinstance(data['acquisitions'], float)
+    assert writes[0]['estimates'] == solver._nominal('L3')
+    assert set(writes[0]['identifiability'].values()) == {'not'}
+    assert writes[1]['estimates']['c1_lens']['z_mm'][1] == pytest.approx(0.16 * factor)
+    assert writes[1]['identifiability'] == derive_identifiability(writes[1]['estimates'], 'L3')
+    assert not list(tmp_path.glob('.*.tmp'))
+
+
 @pytest.mark.parametrize('level, extra', [
     ('L2', ['--arm', 'bogus']),
     ('L2', ['--calibration-factor', '1']),
     ('L2', ['--arm', 'l2_rk4_fixed_sweep', '--calibration-factor', '2.9134793674407256']),
-    ('L3', ['--arm', 'nominal_design']),
+    ('L3', ['--arm', 'bogus']),
+    ('L3', ['--calibration-factor', '1']),
+    ('L3', ['--arm', 'l3_rk4_static_fisher', '--calibration-factor', '1.0067391996880706']),
 ])
 def test_invalid_arm_or_factor_never_connects(solver, level, extra, tmp_path):
     assert solver.main(['--level', level, '--seed', '1234', '--out', str(tmp_path / 'prior.json'), *extra]) == 2
@@ -1411,11 +1473,33 @@ def test_missing_l2_lock_rejects_old_nominal_fallback(solver, tmp_path, extra):
     assert not solver.calls
 
 
-def test_nominal_only_l3_is_unscaled(solver, tmp_path):
+def test_nominal_only_l3_is_unscaled(solver, tmp_path, monkeypatch, capsys):
     lock = json.loads(solver.CALIBRATION_FILE.read_text())
-    assert lock['calibration_c'] == {'L1': 3.3190313754546352, 'L2': 2.9134793674407256}
-    assert lock['uncalibrated_nominal_only_levels'] == ['L3']
+    assert lock['calibration_c'] == {
+        'L1': 3.3190313754546352,
+        'L2': 2.9134793674407256,
+        'L3': 1.0067391996880706,
+    }
+    assert lock['uncalibrated_nominal_only_levels'] == []
+
+    uncal_path = tmp_path / 'l3_nominal_only.json'
+    uncal_path.write_text(json.dumps({
+        'calibration_c': {'L1': 3.3190313754546352, 'L2': 2.9134793674407256},
+        'uncalibrated_nominal_only_levels': ['L3'],
+    }))
+    monkeypatch.setattr(solver, 'CALIBRATION_FILE', uncal_path)
     out = tmp_path / 'prior.json'
+    # With uncalibrated L3 lock file, installed L3 solver plugin fails closed.
+    assert solver.main(['--level', 'L3', '--local', '--seed', '1234', '--out', str(out),
+                        '--calibration-factor', '1']) == 2
+    assert not solver.calls and 'calibration' in capsys.readouterr().err
+
+    def missing_l3(spec):
+        if spec == 'mic_agent.policies.column_l3:l3_rk4_fixed_sweep':
+            raise ModuleNotFoundError('No module named column_l3', name='mic_agent.policies.column_l3')
+        pytest.fail(f'unexpected spec {spec!r}')
+
+    monkeypatch.setattr(adapter, 'load_policy_entrypoint', missing_l3)
     assert solver.main(['--level', 'L3', '--local', '--seed', '1234', '--out', str(out),
                         '--calibration-factor', '1']) == 0
     assert validate_submission_payload(json.loads(out.read_text()))['estimates'] == solver._nominal('L3')
@@ -1423,8 +1507,15 @@ def test_nominal_only_l3_is_unscaled(solver, tmp_path):
 
 @pytest.mark.parametrize('extra', [[], ['--policy', 'plugin:fit'], ['--calibration-factor', '1']])
 def test_unlocked_l3_solver_never_connects(solver, extra, tmp_path, monkeypatch, capsys):
+    uncal_path = tmp_path / 'l3_nominal_only.json'
+    uncal_path.write_text(json.dumps({
+        'calibration_c': {'L1': 3.3190313754546352, 'L2': 2.9134793674407256},
+        'uncalibrated_nominal_only_levels': ['L3'],
+    }))
+    monkeypatch.setattr(solver, 'CALIBRATION_FILE', uncal_path)
+
     def load(spec):
-        assert spec == ('plugin:fit' if '--policy' in extra else 'mic_agent.policies.column_l3:solve')
+        assert spec == ('plugin:fit' if '--policy' in extra else 'mic_agent.policies.column_l3:l3_rk4_fixed_sweep')
         return lambda facade: pytest.fail('unlocked solver ran')
 
     monkeypatch.setattr(adapter, 'load_policy_entrypoint', load)
@@ -1440,3 +1531,78 @@ def test_l1_factor_cannot_bypass_lock(solver, tmp_path, monkeypatch):
     monkeypatch.setattr(solver, 'CALIBRATION_FILE', tmp_path / 'missing.json')
     assert solver.main(args + ['--calibration-factor', '3.3190313754546352']) == 2
     assert not solver.calls
+
+
+def test_shipped_lock_policy_l3_solve_alias_binds_static_fisher_c(solver, tmp_path, monkeypatch):
+    fake_l3 = _FakeModules(server_seed=1234, server_level='L3')
+    monkeypatch.setattr(
+        adapter, 'open_native_backend',
+        lambda *args, **kwargs: open_native_backend(*args, **kwargs, import_module=fake_l3),
+    )
+    run = adapter.run_native_policy
+    expected_c = 1.5885718170529144
+    wrong_fixed_c = 1.0067391996880706
+
+    def mock_run(policy, env):
+        assert policy is load_policy_entrypoint('mic_agent.policies.column_l3:solve')
+        return run(lambda facade: _raw_estimates('L3', ratio=0.08), env)
+
+    monkeypatch.setattr(adapter, 'run_native_policy', mock_run)
+    out = tmp_path / 'l3_solve.json'
+    assert solver.main(['--level', 'L3', '--seed', '1234', '--url', 'http://127.0.0.1:8790',
+                        '--policy', 'mic_agent.policies.column_l3:solve',
+                        '--out', str(out), '--team', 'name']) == 0
+    payload = validate_submission_payload(json.loads(out.read_text()))
+    assert payload['estimates']['c1_lens']['z_mm'][1] == pytest.approx(0.16 * expected_c)
+    assert solver.main(['--level', 'L3', '--seed', '1234', '--url', 'http://127.0.0.1:8790',
+                        '--policy', 'mic_agent.policies.column_l3:solve',
+                        '--calibration-factor', str(expected_c),
+                        '--out', str(out), '--team', 'name']) == 0
+    pre_calls = len(fake_l3.calls)
+    assert solver.main(['--level', 'L3', '--seed', '1234', '--url', 'http://127.0.0.1:8790',
+                        '--policy', 'mic_agent.policies.column_l3:solve',
+                        '--calibration-factor', str(wrong_fixed_c),
+                        '--out', str(tmp_path / 'reject.json'), '--team', 'name']) == 2
+    assert len(fake_l3.calls) == pre_calls
+
+    # Arm-specific calibration binding also holds for explicit L1/L2 --policy specs.
+    assert solver.main(['--level', 'L1', '--seed', '60',
+                        '--policy', 'mic_agent.policies.column_inversion:gauss_newton_fixed_sweep',
+                        '--calibration-factor', '3.3190313754546352',
+                        '--out', str(tmp_path / 'l1_reject.json')]) == 2
+    assert solver.main(['--level', 'L2', '--seed', '1234',
+                        '--policy', 'mic_agent.policies.column_l2_rk4:l2_rk4_fixed_sweep',
+                        '--calibration-factor', '2.9134793674407256',
+                        '--out', str(tmp_path / 'l2_reject.json')]) == 2
+    assert not solver.calls
+
+
+def test_shipped_lock_missing_l3_plugin_fallback_is_unscaled(solver, tmp_path, monkeypatch):
+    def missing_l3(spec):
+        if spec == 'mic_agent.policies.column_l3:l3_rk4_fixed_sweep':
+            raise ModuleNotFoundError('No module named column_l3', name='mic_agent.policies.column_l3')
+        pytest.fail(f'unexpected spec {spec!r}')
+
+    out = tmp_path / 'l3_missing.json'
+    with monkeypatch.context() as mp:
+        mp.setattr(adapter, 'load_policy_entrypoint', missing_l3)
+        assert solver.main(['--level', 'L3', '--local', '--seed', '1234', '--out', str(out)]) == 0
+        assert validate_submission_payload(json.loads(out.read_text()))['estimates'] == solver._nominal('L3')
+        assert solver.main(['--level', 'L3', '--local', '--seed', '1234',
+                            '--calibration-factor', '1', '--out', str(out)]) == 0
+        calls_before_reject = len(solver.calls)
+        assert solver.main(['--level', 'L3', '--local', '--seed', '1234',
+                            '--calibration-factor', '1.0067391996880706',
+                            '--out', str(tmp_path / 'l3_reject.json')]) == 2
+        assert len(solver.calls) == calls_before_reject
+
+    # Explicit nominal_prior_baseline with the real shipped lock is also unscaled (c = 1.0).
+    out_explicit = tmp_path / 'l3_explicit_baseline.json'
+    assert solver.main(['--level', 'L3', '--local', '--seed', '1234', '--policy', BASELINE,
+                        '--calibration-factor', '1', '--out', str(out_explicit)]) == 0
+    assert validate_submission_payload(json.loads(out_explicit.read_text()))['estimates'] == solver._nominal('L3')
+    calls_before_reject2 = len(solver.calls)
+    assert solver.main(['--level', 'L3', '--local', '--seed', '1234', '--policy', BASELINE,
+                        '--calibration-factor', '1.0067391996880706',
+                        '--out', str(tmp_path / 'l3_reject2.json')]) == 2
+    assert len(solver.calls) == calls_before_reject2 == 3

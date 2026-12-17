@@ -2,8 +2,8 @@
 
 Run with --level L1 --seed ID --url http://127.0.0.1:8790 --out FILE --team NAME.
 Use --local for in-process practice. A policy is a callable taking the restricted
-policy facade and returning nested raw [value, sigma] pairs. L1 and L2 use
-calibrated arms. L3 defaults to nominal estimates without a column_l3 plugin.
+policy facade and returning nested raw [value, sigma] pairs. L1, L2, and L3 use
+calibrated arms; L3 defaults to nominal estimates without a column_l3 plugin.
 """
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ CALIBRATION_FILE = ROOT / 'src' / 'mic_agent' / 'column_calibration_locked.json'
 CONNECT_RETRY_S = 15.0
 DEFAULT_ARM = 'gauss_newton_static_fisher_order'
 DEFAULT_ARM_L2 = 'l2_rk4_static_fisher'
+DEFAULT_ARM_L3 = 'l3_rk4_fixed_sweep'
 MARGIN_S = 120.0
 
 
@@ -44,7 +45,7 @@ def parse_args(argv=None):
     calibration.add_argument('--calibration-file', type=Path,
                              help='Level to c_cal JSON map, default src/mic_agent/column_calibration_locked.json')
     group = parser.add_mutually_exclusive_group()
-    group.add_argument('--arm', help='Policy function in column_inversion (L1) or column_l2_rk4 (L2)')
+    group.add_argument('--arm', help='Policy function in column_inversion (L1), column_l2_rk4 (L2), or column_l3 (L3)')
     group.add_argument('--policy', help='module:callable for the requested level')
     return parser.parse_args(argv)
 
@@ -58,13 +59,11 @@ def _policy(args):
         return load_policy_entrypoint(f'mic_agent.policies.column_inversion:{args.arm or DEFAULT_ARM}')
     if args.level == 'L2':
         return load_policy_entrypoint(f'mic_agent.policies.column_l2_rk4:{args.arm or DEFAULT_ARM_L2}')
-    if args.arm is not None:
-        raise ValueError('--arm is unavailable for L3')
     module = 'mic_agent.policies.column_l3'
     try:
-        return load_policy_entrypoint(f'{module}:solve')
+        return load_policy_entrypoint(f'{module}:{args.arm or DEFAULT_ARM_L3}')
     except ModuleNotFoundError as exc:
-        if exc.name != module:
+        if exc.name != module or args.arm is not None:
             raise
     print('No level policy installed. Using nominal estimates.', file=sys.stderr)
     return nominal_prior_baseline
@@ -88,6 +87,27 @@ def _checked_factor(value):
     return float(value)
 
 
+_POLICY_MODULES_BY_LEVEL = {
+    'L1': 'mic_agent.policies.column_inversion',
+    'L2': 'mic_agent.policies.column_l2_rk4',
+    'L3': 'mic_agent.policies.column_l3',
+}
+_POLICY_ARM_ALIASES = {
+    ('mic_agent.policies.column_l2_rk4', 'solve'): 'l2_rk4_static_fisher',
+    ('mic_agent.policies.column_l3', 'solve'): 'l3_rk4_static_fisher',
+}
+
+
+def _policy_arm_name(level, policy):
+    if policy is None:
+        return None
+    mod = getattr(policy, '__module__', '')
+    name = getattr(policy, '__name__', '')
+    if mod != _POLICY_MODULES_BY_LEVEL.get(level):
+        return None
+    return _POLICY_ARM_ALIASES.get((mod, name), name)
+
+
 def _calibration(args, policy=None):
     from mic_agent.column_submission_adapter import nominal_prior_baseline
 
@@ -95,13 +115,23 @@ def _calibration(args, policy=None):
     table = json.loads(path.read_text(encoding='utf8'))
     levels = table.get('calibration_c', table.get('c_cal', table))
     nominal_only = table.get('uncalibrated_nominal_only_levels', [])
-    if (args.level == 'L3' and policy is nominal_prior_baseline
-            and isinstance(nominal_only, list) and args.level in nominal_only):
-        factor = 1.0
+    if policy is nominal_prior_baseline:
+        if args.level in levels:
+            _checked_factor(levels[args.level])
+            factor = 1.0
+        elif args.level == 'L3' and isinstance(nominal_only, list) and args.level in nominal_only:
+            factor = 1.0
+        else:
+            raise KeyError(args.level)
     else:
         factor = _checked_factor(levels[args.level])
-    if args.level in ('L1', 'L2') and args.arm is not None:
-        factor = _checked_factor(table[f'calibration_c_by_arm_{args.level}'][args.arm])
+        arm_table = table.get(f'calibration_c_by_arm_{args.level}')
+        if args.level in ('L1', 'L2', 'L3') and args.arm is not None:
+            factor = _checked_factor(table[f'calibration_c_by_arm_{args.level}'][args.arm])
+        else:
+            arm_name = _policy_arm_name(args.level, policy)
+            if arm_name is not None and isinstance(arm_table, dict):
+                factor = _checked_factor(arm_table[arm_name])
     if args.calibration_factor is not None and _checked_factor(args.calibration_factor) != factor:
         raise ValueError('calibration factor differs from lock')
     return factor
@@ -168,8 +198,7 @@ def _open(args, deadline):
 def main(argv=None):
     args = parse_args(argv)
     if (args.seed < 0 or not args.team.strip() or not 0 < args.budget <= DEFAULT_BUDGET
-            or not 0 < args.time_limit < math.inf or not MIN_CLIENT_TIMEOUT_S <= args.client_timeout < math.inf
-            or (args.arm is not None and args.level == 'L3')):
+            or not 0 < args.time_limit < math.inf or not MIN_CLIENT_TIMEOUT_S <= args.client_timeout < math.inf):
         print('Invalid submission options.', file=sys.stderr)
         return 2
     out = args.out or Path(f'{args.level}_{args.seed}.json')
@@ -193,10 +222,10 @@ def main(argv=None):
     except (ValueError, TypeError, ImportError):
         print('Invalid server URL.', file=sys.stderr)
         return 2
-    # Only L3 needs policy discovery before validating the lock. Reuse that
-    # exact callable so a later import cannot change the calibration decision.
+    # Resolve explicit --policy (any level) and default L3 plugin discovery before
+    # validating the lock so calibration binds strictly to that exact callable.
     try:
-        policy = _policy(args) if args.level == 'L3' else None
+        policy = _policy(args) if (args.policy is not None or (args.level == 'L3' and args.arm is None)) else None
     except Exception:
         print('Could not load level policy. Nominal submission retained.', file=sys.stderr)
         return 1

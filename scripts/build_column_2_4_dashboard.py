@@ -38,7 +38,8 @@ BIN8_POLICY_SHA256 = '08ea919ba0ad0a9401add6d3580fd8c8ca379a6a4475047c82ad1b25b8
 OUTLIER_SIGMA_K = 2.0                   # |err| > k * sigma flags a calibration outlier
 OUTLIER_CHI2_DOF = 3.0                  # chi2_block / dof (or run chi2/valid) above this flags a misfit
 ARM_ORDER = ('nominal_design', 'linear_one_step', 'gauss_newton_fixed_sweep', 'gauss_newton_static_fisher_order',
-             'gauss_newton_active_d_optimal', 'gauss_newton_active_a_optimal', 'hybrid_gn_ml_residual')
+             'gauss_newton_active_d_optimal', 'gauss_newton_active_a_optimal', 'hybrid_gn_ml_residual',
+             'l2_rk4_fixed_sweep', 'l2_rk4_static_fisher', 'l3_rk4_fixed_sweep', 'l3_rk4_static_fisher')
 ARM_ALIASES = {'static_fisher': 'gauss_newton_static_fisher_order', 'active_d': 'gauss_newton_active_d_optimal',
                'active_a': 'gauss_newton_active_a_optimal', 'fixed_sweep': 'gauss_newton_fixed_sweep',
                'hybrid': 'hybrid_gn_ml_residual', 'nominal': 'nominal_design', 'linear': 'linear_one_step'}
@@ -52,15 +53,20 @@ ARM_LABELS = {
     'hybrid_gn_ml_residual': 'Hybrid physics + ML',
     'l2_rk4_fixed_sweep': 'Fixed-order sweep (3D RK4)',
     'l2_rk4_static_fisher': 'Open-loop Fisher (3D RK4)',
+    'l3_rk4_fixed_sweep': 'Fixed-order sweep (L3 3D RK4)',
+    'l3_rk4_static_fisher': 'Open-loop Fisher (L3 3D RK4)',
 }
 ARM_ROLE = {'nominal_design': 'no-iteration context', 'linear_one_step': 'simple baseline',
             'gauss_newton_fixed_sweep': 'pure-physics comparator', 'gauss_newton_static_fisher_order':
             'feedback-isolation control', 'gauss_newton_active_d_optimal': 'active D-optimal',
-            'gauss_newton_active_a_optimal': 'active A-optimal', 'hybrid_gn_ml_residual': 'physics + ML hybrid'}
+            'gauss_newton_active_a_optimal': 'active A-optimal', 'hybrid_gn_ml_residual': 'physics + ML hybrid',
+            'l2_rk4_fixed_sweep': '3D RK4 baseline', 'l2_rk4_static_fisher': '3D RK4 open-loop Fisher',
+            'l3_rk4_fixed_sweep': 'L3 3D RK4 fallback deployment', 'l3_rk4_static_fisher': 'L3 3D RK4 comparator'}
 ARM_COLOR = {'nominal_design': '#9aa1ab', 'linear_one_step': '#b07aa1', 'gauss_newton_fixed_sweep': '#2f6fb0',
              'gauss_newton_static_fisher_order': '#59a14f', 'gauss_newton_active_d_optimal': '#e07b29',
              'gauss_newton_active_a_optimal': '#c4512e', 'hybrid_gn_ml_residual': '#6b5bb5',
-             'l2_rk4_fixed_sweep': '#2f6fb0', 'l2_rk4_static_fisher': '#59a14f'}
+             'l2_rk4_fixed_sweep': '#2f6fb0', 'l2_rk4_static_fisher': '#59a14f',
+             'l3_rk4_fixed_sweep': '#2f6fb0', 'l3_rk4_static_fisher': '#59a14f'}
 DEFAULT_DISCLOSURE = (
     'Simulated microscope twin disclosure: all measurements come from the pinned 300 keV digital twin; '
     'no physical microscope hardware transfer is claimed.')
@@ -1475,16 +1481,19 @@ def _strip_png_metadata(raw: bytes) -> bytes:
 
 def _human_param_label(element: str, param: str) -> str:
     el_map = {
-        'c3_lens': 'Condenser 3', 'minicondenser': 'Mini-Condenser', 'objective_lens': 'Objective',
-        'diffraction_lens': 'Diffraction', 'intermediate_lens': 'Intermediate',
+        'c1_lens': 'Condenser 1', 'c2_lens': 'Condenser 2', 'c3_lens': 'Condenser 3',
+        'c2_aperture': 'C2 Aperture', 'mini_condenser': 'Mini-Condenser', 'minicondenser': 'Mini-Condenser',
+        'objective_lens': 'Objective', 'diffraction_lens': 'Diffraction', 'intermediate_lens': 'Intermediate',
         'projector1_lens': 'Projector 1', 'projector2_lens': 'Projector 2',
         'projector_lens_1': 'Projector 1', 'projector_lens_2': 'Projector 2',
+        'gun_deflector': 'Gun Deflector',
         'beam_deflector_upper': 'Upper Beam Defl.', 'beam_deflector_lower': 'Lower Beam Defl.',
         'image_deflector_upper': 'Upper Image Defl.', 'image_deflector_lower': 'Lower Image Defl.',
     }
     p_map = {
         'z_mm': 'Axial z (mm)', 'half_width_mm': 'Half-width (mm)',
         'gain': 'Coil gain', 'gain_mT_per_unit': 'Defl. gain', 'rotation_deg': 'Rotation (deg)',
+        'hysteresis': 'Hysteresis',
     }
     return f'{el_map.get(element, element)} · {p_map.get(param, param)}'
 
@@ -1496,7 +1505,9 @@ def _unified_heatmap_svg(runs: list[dict], title: str) -> str:
         return ''
     keys = list(ordered[0]['metrics']['per_parameter'].keys())
     n_cols, n_rows = len(ordered), len(keys)
-    left, top, cw, rh = 192, 34, 26, (17 if n_rows <= 20 else 13)
+    left = 210 if n_rows > 35 else 192
+    top, cw = 34, 26
+    rh = 11 if n_rows > 35 else (17 if n_rows <= 20 else 13)
     w = left + n_cols * cw + 68
     h = top + n_rows * rh + 42
 
@@ -1547,7 +1558,8 @@ def _unified_heatmap_svg(runs: list[dict], title: str) -> str:
 
 def _unified_bar_svg(items: list[tuple[str, float, float | None, str]], title: str, y_max: float = 1.05) -> str:
     """Compact inline SVG comparing raw vs calibrated scores cleanly."""
-    w, h, left, top, plot_w, plot_h = 620, 210, 50, 34, 540, 128
+    wide = len(items) > 6
+    w, h, left, top, plot_w, plot_h = (760 if wide else 620), 210, 50, 34, (680 if wide else 540), 128
     n = max(len(items), 1)
     step = plot_w / n
     parts = [f'<svg viewBox="0 0 {w} {h}" class="bar-svg" role="img" aria-label="{esc(title)}">',
@@ -1634,6 +1646,13 @@ def build_unified_html(repo_root: Path, figures_dir: Path | None = None) -> str:
     l2_cal_rec = load_opt('2026-12-16-column-2-4-l2-calibration/calibration_c_receipt.json')
     l2_hb = load_opt('2026-12-16-column-2-4-l2-holdback/results.json')
     l2_par = load_opt('2026-12-16-column-2-4-l2-rk4-parity/l2_rk4_parity.json')
+    l3_des = load_opt('2026-12-17-column-2-4-l3-freeze/results.json')
+    l3_inv = load_opt('2026-12-17-column-2-4-l3-freeze/invariance_receipt.json')
+    l3_p2 = load_opt('2026-12-17-column-2-4-l3-freeze/p2_receipt.json')
+    l3_cal_rec = load_opt('2026-12-17-column-2-4-l3-calibration/calibration_c_receipt.json')
+    l3_hb = load_opt('2026-12-17-column-2-4-l3-holdback/results.json')
+    l3_par = load_opt('2026-12-16-column-2-4-l3-rk4-parity/results.json')
+    l3_http = load_opt('2026-12-17-column-2-4-solve-http-smoke-l3/http_smoke_receipt.json')
     crb_doc = load_opt('2026-12-16-column-2-4-l2-l3-crb/crb_identifiability.json')
     http_doc = load_opt('2026-12-16-column-2-4-solve-http-smoke-l1-l2/http_smoke_receipt.json')
     m1_doc = load_opt('2026-12-15-column-2-4-m1/summary.json')
@@ -1653,7 +1672,7 @@ def build_unified_html(repo_root: Path, figures_dir: Path | None = None) -> str:
                 return float(v)
         return default
 
-    def ident_str(doc: dict, arm: str) -> str:
+    def ident_str(doc: dict, arm: str, decimals: int = 1) -> str:
         runs = [r for r in doc.get('runs', []) if r.get('arm') == arm]
         if not runs:
             return '-'
@@ -1661,13 +1680,16 @@ def build_unified_html(repo_root: Path, figures_dir: Path | None = None) -> str:
         w = sum(r['metrics']['calibrated_identifiability_counts']['well'] for r in runs) / n
         c = sum(r['metrics']['calibrated_identifiability_counts']['coarse'] for r in runs) / n
         no = sum(r['metrics']['calibrated_identifiability_counts']['not'] for r in runs) / n
-        return f'{w:.1f} / {c:.1f} / {no:.1f}'
+        return f'{w:.{decimals}f} / {c:.{decimals}f} / {no:.{decimals}f}'
 
     l1_sf = 'gauss_newton_static_fisher_order'
     l1_fs = 'gauss_newton_fixed_sweep'
     l1_ac = 'gauss_newton_active_a_optimal'
     l2_sf = 'l2_rk4_static_fisher'
     l2_fs = 'l2_rk4_fixed_sweep'
+    l3_fs = 'l3_rk4_fixed_sweep'
+    l3_sf = 'l3_rk4_static_fisher'
+    has_l3 = bool(l3_hb)
 
     # Headline numbers computed straight from shipped archives
     l1_sf_cal = agg_get(l1_hb, l1_sf, 'mean_calibrated_total')
@@ -1771,6 +1793,74 @@ def build_unified_html(repo_root: Path, figures_dir: Path | None = None) -> str:
          f'{l2_sf_cal:.3f}', f'{l2_sf_raw:.3f} / {l2_sf_z:.3f} mm',
          f'{l2_sf_cov:.1f}% ({l2_sf_mincov:.1f}%)', ident_str(l2_hb, l2_sf), True),
     ]
+
+    def _l3_design_cell(arm: str) -> str:
+        if l3_des and arm in l3_des.get('arm_aggregates', {}):
+            return f'{agg_get(l3_des, arm, "mean_total"):.3f} / {agg_get(l3_des, arm, "mean_axial_z_mae_mm"):.2f} mm'
+        if arm in l3_inv.get('arm_aggregates', {}):
+            return f'{agg_get(l3_inv, arm, "mean_total"):.3f} / {agg_get(l3_inv, arm, "mean_axial_z_mae_mm"):.2f} mm'
+        freeze_md = bdir / '2026-12-17-column-2-4-l3-freeze' / 'summary.md'
+        if freeze_md.is_file():
+            for line in freeze_md.read_text(encoding='utf-8').splitlines():
+                m = re.match(
+                    rf'^\|\s*`{re.escape(arm)}`\s*\|\s*\d+\s*\([^)]+\)\s*\|\s*([0-9.]+)\s*\|\s*[0-9.]+\s*\|\s*[0-9.]+\s*\|\s*([0-9.]+)\s*\|',
+                    line,
+                )
+                if m:
+                    return f'{float(m.group(1)):.3f} / {float(m.group(2)):.2f} mm'
+        return '-'
+
+    if has_l3:
+        l3_fs_cal = agg_get(l3_hb, l3_fs, 'mean_calibrated_total')
+        l3_fs_raw = agg_get(l3_hb, l3_fs, 'mean_total')
+        l3_fs_z = agg_get(l3_hb, l3_fs, 'mean_axial_z_mae_mm')
+        l3_fs_zmed = agg_get(l3_hb, l3_fs, 'median_axial_z_mae_mm')
+        l3_fs_hyst = agg_get(l3_hb, l3_fs, 'mean_hysteresis_mae')
+        l3_fs_upst = agg_get(l3_hb, l3_fs, 'mean_upstream_norm_mae')
+        l3_fs_cov = 100.0 * agg_get(l3_hb, l3_fs, 'mean_calibrated_coverage_2sigma')
+        l3_fs_mincov = 100.0 * agg_get(l3_hb, l3_fs, 'worst_column_calibrated_coverage_2sigma')
+        l3_fs_c = cal_c(l3_hb, l3_fs, 1.0067391996880706)
+        l3_fs_conv = int(l3_hb.get('arm_aggregates', {}).get(l3_fs, {}).get('n_converged', 16))
+
+        l3_sf_cal = agg_get(l3_hb, l3_sf, 'mean_calibrated_total')
+        l3_sf_raw = agg_get(l3_hb, l3_sf, 'mean_total')
+        l3_sf_z = agg_get(l3_hb, l3_sf, 'mean_axial_z_mae_mm')
+        l3_sf_hyst = agg_get(l3_hb, l3_sf, 'mean_hysteresis_mae')
+        l3_sf_upst = agg_get(l3_hb, l3_sf, 'mean_upstream_norm_mae')
+        l3_sf_cov = 100.0 * agg_get(l3_hb, l3_sf, 'mean_calibrated_coverage_2sigma')
+        l3_sf_mincov = 100.0 * agg_get(l3_hb, l3_sf, 'worst_column_calibrated_coverage_2sigma')
+        l3_sf_c = cal_c(l3_hb, l3_sf, 1.5885718170529144)
+        l3_sf_conv = int(l3_hb.get('arm_aggregates', {}).get(l3_sf, {}).get('n_converged', 18))
+
+        l3_nom_cal = agg_get(l3_hb, 'nominal_design', 'mean_calibrated_total')
+        l3_nom_raw = agg_get(l3_hb, 'nominal_design', 'mean_total')
+        l3_nom_z = agg_get(l3_hb, 'nominal_design', 'mean_axial_z_mae_mm')
+        l3_fs_id = ident_str(l3_hb, l3_fs, 2)
+        l3_sf_id = ident_str(l3_hb, l3_sf, 2)
+
+        summary_rows.extend([
+            ('Level 3', 'Blueprint prior (0 frames)', _l3_design_cell('nominal_design'),
+             cal_cell(l3_cal_rec, {}, l3_hb, 'nominal_design'), f'{l3_nom_cal:.4f}',
+             f'{l3_nom_raw:.4f} / {l3_nom_z:.3f} mm',
+             f'{100*agg_get(l3_hb, "nominal_design", "mean_calibrated_coverage_2sigma"):.1f}% '
+             f'({100*agg_get(l3_hb, "nominal_design", "worst_column_calibrated_coverage_2sigma"):.1f}%)',
+             ident_str(l3_hb, 'nominal_design', 2), False),
+            ('Level 3', 'Fixed-order sweep (deployed fallback)', _l3_design_cell(l3_fs),
+             cal_cell(l3_cal_rec, {}, l3_hb, l3_fs), f'{l3_fs_cal:.4f}',
+             f'{l3_fs_raw:.4f} / {l3_fs_z:.3f} mm',
+             f'{l3_fs_cov:.1f}% ({l3_fs_mincov:.1f}%)', l3_fs_id, True),
+            ('Level 3', 'Open-loop Fisher (H2 comparator)', _l3_design_cell(l3_sf),
+             cal_cell(l3_cal_rec, {}, l3_hb, l3_sf), f'{l3_sf_cal:.4f}',
+             f'{l3_sf_raw:.4f} / {l3_sf_z:.3f} mm',
+             f'{l3_sf_cov:.1f}% ({l3_sf_mincov:.1f}%)', l3_sf_id, False),
+        ])
+    else:
+        l3_fs_cal = l3_fs_raw = l3_fs_z = l3_fs_zmed = l3_fs_hyst = l3_fs_upst = l3_fs_cov = l3_fs_mincov = 0.0
+        l3_sf_cal = l3_sf_raw = l3_sf_z = l3_sf_hyst = l3_sf_upst = l3_sf_cov = l3_sf_mincov = 0.0
+        l3_nom_cal = l3_nom_raw = l3_nom_z = 0.0
+        l3_fs_c = l3_sf_c = 1.0
+        l3_fs_conv = l3_sf_conv = 0
+        l3_fs_id = l3_sf_id = '-'
     summary_trs = []
     for lv, meth, des, cal, uns, rawz, cov, idn, hi in summary_rows:
         cls = ' class="hi-row"' if hi else ''
@@ -1779,8 +1869,9 @@ def build_unified_html(repo_root: Path, figures_dir: Path | None = None) -> str:
             f'<td><strong>{esc(uns)}</strong></td><td>{esc(rawz)}</td><td>{esc(cov)}</td><td>{esc(idn)}</td></tr>'
         )
 
-    # Per-column unseen tables (Level 1 n=20 and Level 2 n=20)
-    def col_table_rows(doc: dict, main_arm: str, base_arm: str, alt_arm: str | None = None) -> str:
+    # Per-column unseen tables (Level 1 n=20, Level 2 n=20, optional Level 3 n=20)
+    def col_table_rows(doc: dict, main_arm: str, base_arm: str, alt_arm: str | None = None,
+                       pct_prec: int = 1) -> str:
         by_seed: dict[int, dict[str, dict]] = {}
         for r in doc.get('runs', []):
             by_seed.setdefault(int(r['seed']), {})[r['arm']] = r
@@ -1797,6 +1888,7 @@ def build_unified_html(repo_root: Path, figures_dir: Path | None = None) -> str:
             conv = 'Yes' if rm.get('policy_report', {}).get('converged') else 'Budget cap'
             idn = rm['metrics']['calibrated_identifiability_counts']
             id_s = f'{idn["well"]}/{idn["coarse"]}/{idn["not"]}'
+            rb_stopped = any(st.get('stopped_for_time') for st in rb.get('policy_report', {}).get('stages', []))
             flag = ''
             if seed == 30:
                 flag = ' <span class="tag tag-warn">Local min</span>'
@@ -1804,6 +1896,10 @@ def build_unified_html(repo_root: Path, figures_dir: Path | None = None) -> str:
                 flag = ' <span class="tag tag-warn">30-iter cap</span>'
             elif seed == 143:
                 flag = ' <span class="tag tag-info">Covered local min</span>'
+            elif doc is l3_hb and cov <= 58.0:
+                flag = f' <span class="tag tag-warn">Low cov ({cov:.1f}%)</span>'
+            elif doc is l3_hb and rb_stopped:
+                flag = ' <span class="tag tag-info">Comp. time cap</span>'
             alt_td = ''
             if alt_arm and alt_arm in g:
                 ra = g[alt_arm]
@@ -1813,39 +1909,55 @@ def build_unified_html(repo_root: Path, figures_dir: Path | None = None) -> str:
                 f'<tr data-seed="{seed}"><td><strong>Col {seed}</strong>{flag}</td>'
                 f'<td><strong>{sc_m:.3f}</strong></td><td>{sc_b:.3f}</td>'
                 f'<td>{zm:.3f} mm</td><td>{zb:.3f} mm</td>{alt_td}'
-                f'<td>{cov:.1f}%</td><td>{chi2:.2f}</td><td>{esc(conv)}</td><td>{esc(id_s)}</td></tr>'
+                f'<td>{cov:.{pct_prec}f}%</td><td>{chi2:.2f}</td><td>{esc(conv)}</td><td>{esc(id_s)}</td></tr>'
             )
         return '\n'.join(trs)
 
     l1_rows_html = col_table_rows(l1_hb, l1_sf, l1_fs, l1_ac)
     l2_rows_html = col_table_rows(l2_hb, l2_sf, l2_fs, None)
+    l3_rows_html = col_table_rows(l3_hb, l3_fs, l3_sf, None) if has_l3 else ''
 
     l1_sf_runs = [r for r in l1_hb['runs'] if r['arm'] == l1_sf]
     l2_sf_runs = [r for r in l2_hb['runs'] if r['arm'] == l2_sf]
+    l3_fs_runs = [r for r in l3_hb['runs'] if r['arm'] == l3_fs] if has_l3 else []
     l1_hm_svg = _unified_heatmap_svg(l1_sf_runs, 'Level 1 Unseen Error Heatmap (20 Columns x 18 Parameters · 92.5% Coverage)')
     l2_hm_svg = _unified_heatmap_svg(l2_sf_runs, 'Level 2 Unseen Error Heatmap (20 Columns x 33 Parameters · 99.7% Coverage)')
+    l3_hm_svg = _unified_heatmap_svg(
+        l3_fs_runs,
+        f'Level 3 Unseen Error Heatmap (20 Columns x 52 Parameters · {l3_fs_cov:.1f}% Coverage, c = {l3_fs_c:.4f})',
+    ) if l3_fs_runs else ''
 
-    trap_svg = _unified_bar_svg([
+    bar_items = [
         ('L1 Blueprint', l1_nom_cal, l1_nom_cal, '#94a3b8'),
         ('L1 Fixed', l1_fs_raw, l1_fs_cal, '#0284c7'),
         ('L1 Fisher (H2)', l1_sf_raw, l1_sf_cal, '#0d9488'),
         ('L1 Active (H1)', l1_ac_raw, l1_ac_cal, '#dc2626'),
         ('L2 Fixed', l2_fs_raw, l2_fs_cal, '#0284c7'),
         ('L2 Fisher (H2)', l2_sf_raw, l2_sf_cal, '#0d9488'),
-    ], 'Unseen Test Scores (n = 20 per Level): Raw vs Split-Calibrated Accuracy-Calibration Trap')
+    ]
+    if has_l3:
+        bar_items.extend([
+            ('L3 Fixed (Dep.)', l3_fs_raw, l3_fs_cal, '#0d9488'),
+            ('L3 Fisher (Comp.)', l3_sf_raw, l3_sf_cal, '#0284c7'),
+        ])
+    trap_svg = _unified_bar_svg(
+        bar_items,
+        'Unseen Test Scores (n = 20 per Level): Raw vs Split-Calibrated Accuracy-Calibration Trap',
+    )
 
-    # Identifiability parameter table for all 33 Level 2 parameters
-    id_rows_html = []
-    if l2_sf_runs:
-        l2_keys = list(l2_sf_runs[0]['metrics']['per_parameter'].keys())
-        l2_ref_nw = CRB_REFERENCE['L2']['non_well']
-        l1_keys = set(l1_sf_runs[0]['metrics']['per_parameter'].keys())
-        for key in l2_keys:
+    def _build_ident_rows(runs: list[dict], ref_nw: dict, crb_verdicts: dict | None,
+                          scope_fn) -> str:
+        if not runs:
+            return ''
+        keys = list(runs[0]['metrics']['per_parameter'].keys())
+        rows_out = []
+        for key in keys:
             el, par = key.split('.', 1)
-            ref_lbl = l2_ref_nw[key][0] if key in l2_ref_nw else 'well'
+            ref_lbl = ref_nw[key][0] if key in ref_nw else 'well'
+            crb_lbl = (crb_verdicts or {}).get(key, 'well')
             raw_counts = {'well': 0, 'coarse': 0, 'not': 0}
             cal_counts = {'well': 0, 'coarse': 0, 'not': 0}
-            for r in l2_sf_runs:
+            for r in runs:
                 pm = r['metrics']['per_parameter'][key]
                 r_raw = float(pm.get('sigma_raw', 1e9)) / max(float(pm.get('scale', 1.0)), 1e-12)
                 raw_lbl = 'well' if r_raw < 0.10 else ('coarse' if r_raw < 0.50 else 'not')
@@ -1857,44 +1969,94 @@ def build_unified_html(repo_root: Path, figures_dir: Path | None = None) -> str:
                     cal_lbl = 'well' if r_cal < 0.10 else ('coarse' if r_cal < 0.50 else 'not')
                 cal_counts[cal_lbl] += 1
             mode_cal = max(LABELS, key=lambda k: cal_counts[k])
-            scope_lbl = 'L1 + L2' if key in l1_keys else 'L2 only'
-            id_rows_html.append(
+            scope_lbl = scope_fn(key)
+            rows_out.append(
                 f'<tr><td>{esc(_human_param_label(el, par))}</td><td>{esc(scope_lbl)}</td>'
                 f'<td><span class="tier tier-{esc(ref_lbl)}">{esc(ref_lbl)}</span></td>'
-                f'<td><span class="tier tier-well">well</span></td>'
+                f'<td><span class="tier tier-{esc(crb_lbl)}">{esc(crb_lbl)}</span></td>'
                 f'<td>{raw_counts["well"]}/{raw_counts["coarse"]}/{raw_counts["not"]}</td>'
                 f'<td><span class="tier tier-{esc(mode_cal)}">{esc(mode_cal)}</span> '
                 f'({cal_counts["well"]}/{cal_counts["coarse"]}/{cal_counts["not"]})</td></tr>'
             )
+        return ''.join(rows_out)
+
+    l1_keys = set(l1_sf_runs[0]['metrics']['per_parameter'].keys()) if l1_sf_runs else set()
+    l2_keys_set = set(l2_sf_runs[0]['metrics']['per_parameter'].keys()) if l2_sf_runs else set()
+    id_rows_l2_html = _build_ident_rows(
+        l2_sf_runs, CRB_REFERENCE['L2']['non_well'], None,
+        lambda k: 'L1 + L2' if k in l1_keys else 'L2 only',
+    )
+    l3_crb_verdicts = l3_par.get('bounds', {}).get('0.01', {}).get('verdict', {})
+    id_rows_l3_html = _build_ident_rows(
+        l3_fs_runs, CRB_REFERENCE['L3']['non_well'], l3_crb_verdicts,
+        lambda k: 'L1 + L2 + L3' if k in l1_keys else ('L2 + L3' if k in l2_keys_set else 'L3 only'),
+    ) if has_l3 else ''
 
     # Verification audit metrics pulled directly from receipts
     n_inv = int(m1_doc.get('invariance_control', {}).get('n_pairs', 10))
     inv_diff = float(m1_doc.get('invariance_control', {}).get('max_paired_axial_mae_diff_mm', 0.0))
+    l3_n_inv = int(l3_inv.get('invariance_control', {}).get('n_pairs', 10))
+    l3_inv_diff = float(l3_inv.get('invariance_control', {}).get('max_paired_axial_mae_diff_mm', 0.0))
     p2_hits = len(l1_des.get('p2_identity_scan', {}).get('identities_found', []))
     p2_rows = int(l1_des.get('p2_identity_scan', {}).get('n_rows', 280))
+    l3_p2_hits = len(l3_p2.get('identities_found', []))
+    l3_p2_rows = int(l3_p2.get('n_rows', 1369))
     par_nm = float(l2_par.get('parity', {}).get('maxima', {}).get('specimen_nm', 13.46))
     par_urad = float(l2_par.get('parity', {}).get('maxima', {}).get('tilt_urad', 4.12))
     par_um = float(l2_par.get('parity', {}).get('maxima', {}).get('camera_um', 7.21))
+    l3_par_max = l3_par.get('parity', {}).get('nominal', {}).get('maxima', {})
+    l3_par_nm = float(l3_par_max.get('specimen_nm', 14.66))
+    l3_par_cur = float(l3_par_max.get('beam_current_rel', 1.04e-5))
     l2_valid_obs = sum(int(r.get('policy_report', {}).get('n_valid', 0)) for r in l2_hb['runs'])
     l2_clipped = sum(int(r.get('policy_report', {}).get('n_clipped_frames', 0)) for r in l2_hb['runs'])
     l2_low = sum(int(r.get('policy_report', {}).get('n_low_count_frames', 0)) for r in l2_hb['runs'])
+    l3_valid_obs = sum(int(r.get('policy_report', {}).get('n_valid', 0)) for r in l3_fs_runs) if l3_fs_runs else 0
+    l3_clipped = sum(int(r.get('policy_report', {}).get('n_clipped_frames', 0)) for r in l3_fs_runs) if l3_fs_runs else 0
+    l3_low = sum(int(r.get('policy_report', {}).get('n_low_count_frames', 0)) for r in l3_fs_runs) if l3_fs_runs else 0
+    l3_sf_stopped = sum(
+        1 for r in l3_hb.get('runs', []) if r.get('arm') == l3_sf
+        for st in r.get('policy_report', {}).get('stages', []) if st.get('stopped_for_time')
+    ) if has_l3 else 0
+    l3_fs_stopped = sum(
+        1 for r in l3_fs_runs
+        for st in r.get('policy_report', {}).get('stages', []) if st.get('stopped_for_time')
+    ) if has_l3 else 0
 
     s1_sf = agg_get(l1_s1, l1_sf, 'mean_total', 0.948)
-    s1_sf_z = agg_get(l1_s1, l1_sf, 'mean_axial_z_mae_mm', 0.222)
+    s1_sf_z = agg_get(l1_s1, l1_sf, 'mean_axial_z_mae_mm', 0.229)
+    l1_des_sf_z = agg_get(l1_des, l1_sf, 'mean_axial_z_mae_mm', 0.222)
     s1_fs = agg_get(l1_s1, l1_fs, 'mean_total', 0.937)
     s1_ac = agg_get(l1_s1, l1_ac, 'mean_total', 0.948)
 
-    # HTTP smoke summary
-    http_l1 = http_doc.get('runs', {}).get('L1_seed_31', {}) if isinstance(http_doc.get('runs'), dict) else {}
-    http_l2 = http_doc.get('runs', {}).get('L2_seed_130', {}) if isinstance(http_doc.get('runs'), dict) else {}
-    http_l1_s = float(http_l1.get('wall_s', 201.4))
-    http_l1_sc = float(http_l1.get('calibrated_total', 0.905))
-    http_l2_s = float(http_l2.get('wall_s', 230.9))
-    http_l2_sc = float(http_l2.get('calibrated_total', 0.892))
+    # HTTP smoke summary (read real receipt keys; fail closed if receipt is present but malformed)
+    if http_doc:
+        http_l1 = http_doc.get('l1_seed11_http')
+        http_l2 = http_doc.get('l2_seed110_http')
+        http_l2_dl = http_doc.get('l2_seed110_deadline_fallback')
+        if not isinstance(http_l1, dict) or not isinstance(http_l2, dict) or not isinstance(http_l2_dl, dict):
+            raise CliError('malformed L1/L2 HTTP smoke receipt: missing l1_seed11_http, l2_seed110_http, or l2_seed110_deadline_fallback')
+        http_l1_s = float(http_l1['final_submission']['client_wall_s'])
+        http_l1_sc = float(http_l1['oracle_score_http']['total'])
+        http_l2_s = float(http_l2['final_submission']['client_wall_s'])
+        http_l2_sc = float(http_l2['oracle_score_http']['total'])
+        http_l2_dl_s = float(http_l2_dl['final_submission']['client_wall_s'])
+    else:
+        raise CliError('missing required L1/L2 HTTP smoke receipt under bench/results/')
+    if has_l3:
+        l3_http_run = l3_http.get('l3_seed210_http') if isinstance(l3_http, dict) else None
+        l3_http_dl = l3_http.get('l3_seed210_deadline_fallback') if isinstance(l3_http, dict) else None
+        if not isinstance(l3_http_run, dict) or not isinstance(l3_http_dl, dict):
+            raise CliError('missing or malformed L3 HTTP smoke receipt: expected l3_seed210_http and l3_seed210_deadline_fallback')
+        l3_http_s = float(l3_http_run['final_submission']['client_wall_s'])
+        l3_http_sc = float(l3_http_run['oracle_score_http']['total'])
+        l3_http_dl_s = float(l3_http_dl['final_submission']['client_wall_s'])
+    else:
+        l3_http_s = l3_http_sc = l3_http_dl_s = 0.0
 
     raw_base = 'https://raw.githubusercontent.com/wong-ziyi/z2probe-mic3-column-inversion/main/assets'
     repo_url = 'https://github.com/wong-ziyi/z2probe-mic3-column-inversion'
-    rel_url = 'https://github.com/wong-ziyi/z2probe-mic3-column-inversion/releases/tag/v1.0.0'
+    rel_tag = 'v1.1.0' if has_l3 else 'v1.0.0'
+    rel_url = f'https://github.com/wong-ziyi/z2probe-mic3-column-inversion/releases/tag/{rel_tag}'
     dash_url = 'https://www.wong-ziyi.com/z2probe-mic3-column-inversion/'
 
     fig0_card = (
@@ -1909,9 +2071,131 @@ def build_unified_html(repo_root: Path, figures_dir: Path | None = None) -> str:
     ) if 'fig1_l1_holdback_and_s1.png' in fig_imgs else ''
     fig2_card = (
         f'<figure class="fig-card"><img src="{fig_imgs["fig2_l2_rk4_crb_and_paraxial.png"]}" '
-        f'alt="Paraxial failure, 33-parameter precision ratios, and unseen Level 2 scores">'
-        f'<figcaption>Paraxial failure versus 3D ray-tracing precision ratios and unseen Level 2 scores (all 20 above 0.50).</figcaption></figure>'
+        f'alt="Paraxial failure, Level 2 and Level 3 identifiability step-down, and unseen scores">'
+        f'<figcaption>Paraxial failure versus 3D bounds, Level 2 &amp; Level 3 identifiability step-down, and unseen scores (all 40/40 above 0.50).</figcaption></figure>'
     ) if 'fig2_l2_rk4_crb_and_paraxial.png' in fig_imgs else ''
+
+    l3_tab_btn = '<button class="tab-btn" data-tab="level3">4. Level 3 Unseen (52 Params)</button>' if has_l3 else ''
+    crb_num, for_num = ('5', '6') if has_l3 else ('4', '5')
+    l3_kpi_html = (
+        f'<div class="kpi">'
+        f'<div class="kpi-lbl">Level 3 Unseen (n = 20)</div>'
+        f'<div class="kpi-val">{l3_fs_cal:.4f}</div>'
+        f'<div class="kpi-sub">52 parameters · Fixed-order sweep fallback (c = {l3_fs_c:.4f}) · '
+        f'{l3_fs_z:.3f} mm axial · {l3_fs_cov:.1f}% cov · Comparator Fisher {l3_sf_cal:.4f}</div>'
+        f'</div>'
+    ) if has_l3 else ''
+    rob_val = '60 / 60 &gt; 0.50' if has_l3 else '40 / 40 &gt; 0.50'
+    rob_sub = ('Every unseen Level 1, Level 2, and Level 3 column clears 0.50 · 0 pretrained neural weights required'
+               if has_l3 else 'Every unseen Level 1 and Level 2 column clears 0.50 · 0 pretrained neural weights required')
+    eff_val = '1.32% – 1.77%' if has_l3 else '1.32% – 1.65%'
+    eff_sub = ('39.60 (L1), 49.50 (L2), 53.033 (L3) out of 3,000 weighted acquisitions'
+               if has_l3 else '39.60 (Level 1) and 49.50 (Level 2) out of 3,000 weighted acquisitions')
+    n_unseen_runs = len(l1_hb.get('runs', [])) + len(l2_hb.get('runs', [])) + (len(l3_hb.get('runs', [])) if has_l3 else 0)
+    l3_cal_doc = load_opt('2026-12-17-column-2-4-l3-calibration/results.json') if has_l3 else {}
+    n_cal_runs = (
+        len(l1_cal.get('runs', []))
+        + len(l2_cal.get('runs', []))
+        + (len(l3_cal_doc.get('runs', [])) if l3_cal_doc else (30 if has_l3 else 0))
+    )
+    n_unseen_cols = 60 if has_l3 else 40
+    n_runs_banner = f'{n_unseen_runs} Unseen Isolated Runs ({n_unseen_cols} Unseen Columns; plus {n_cal_runs} Calibration Runs)'
+    trap_l3_note = (
+        f' Across all 52 parameters at Level 3, split-calibrated selection on calibration columns chooses fixed-order '
+        f'sweeps (c = {l3_fs_c:.4f}, unseen {l3_fs_cal:.4f}, 100% of columns above 0.50), while open-loop Fisher '
+        f'comparator achieves {l3_sf_cal:.4f} calibrated ({l3_sf_cov:.1f}% coverage, c = {l3_sf_c:.4f}).'
+    ) if has_l3 else ''
+    l3_panel_html = (f'''
+  <section id="tab-level3" class="panel">
+    <div class="card">
+      <h2>Level 3 Unseen Columns (52 Full-Column Parameters · Columns 230–249 · 53.033 Acquisitions / 1.77%)</h2>
+      <p>Training-free 3D ray tracing extends across all 52 parameters (adding upstream C1/C2 lenses, C2 aperture current, gun deflector, and 9 lens hysteresis parameters) using 53.033 out of 3,000 weighted acquisitions (1.77%). Pre-specified calibration selection chose fixed-order sweeps (c = {l3_fs_c:.4f}), reaching <strong>{l3_fs_cal:.4f}</strong> calibrated ({l3_fs_raw:.4f} raw, {l3_fs_z:.3f} mm axial error, {l3_fs_hyst:.5f} hysteresis MAE, {l3_fs_upst:.3f} upstream norm MAE, {l3_fs_cov:.1f}% coverage, 22.65/19.05/10.30 calibrated well/coarse/not, {l3_fs_conv}/20 converged, 20/20 above 0.50, 0 time-limit stops). Side-by-side open-loop Fisher comparator (c = {l3_sf_c:.4f}) reached {l3_sf_cal:.4f} calibrated ({l3_sf_raw:.4f} raw, {l3_sf_z:.3f} mm axial error, {l3_sf_hyst:.5f} hysteresis MAE, {l3_sf_cov:.1f}% coverage, {l3_sf_id} well/coarse/not, {l3_sf_conv}/20 converged, 20/20 above 0.50).</p>
+      {l3_hm_svg}
+    </div>
+
+    <div class="card">
+      <h2>Per-Column Level 3 Unseen Breakdown</h2>
+      <div class="filter-row">
+        <label for="f-l3">Filter column:</label>
+        <input id="f-l3" type="search" placeholder="e.g. 230, 232, 247...">
+      </div>
+      <div class="table-wrap">
+        <table id="tbl-l3">
+          <thead><tr><th>Column</th><th>Fixed Cal. (Deployed)</th><th>Fisher Cal. (Comp.)</th><th>Fixed Axial Err</th><th>Fisher Axial Err</th><th>±2σ Cov</th><th>Chi²/valid</th><th>Status</th><th>Well/Coarse/Not</th></tr></thead>
+          <tbody>{l3_rows_html}</tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+''') if has_l3 else ''
+
+    crb_l3_text = (
+        f' On Level 3 (52 parameters, 150 frames = 53.033 full acquisitions), paired bidirectional hysteresis sweeps '
+        f'plus beam-current and specimen-anchor frames lift idealized 3D ray-tracing CRB to <strong>35/16/1</strong> '
+        f'(vs. 34/16/2 camera-only and 37/10/5 organizer camera-only reference), with a 4.72x lift in minimum Fisher '
+        f'eigenvalue from specimen-plane anchors; unseen nonlinear inversion reaches 22.70/19.15/10.15 uncalibrated and '
+        f'certifies <strong>{l3_fs_id}</strong> under deployed calibration (c = {l3_fs_c:.4f}; comparator '
+        f'{l3_sf_id} at c = {l3_sf_c:.4f}).'
+    ) if has_l3 else (
+        ' On Level 3 (52 parameters), aperture current plus paired hysteresis sweeps lift idealized bounds from '
+        '7/15/30 (camera-only) to 13/16/23 (vs. 3/15/34 single-sweep), while the deployed Level 3 endpoint '
+        'returns blueprint values and prior uncertainties cleanly.'
+    )
+    l3_ident_card = (f'''
+    <div class="card">
+      <h2>Level 3 Identifiability Step-Down (52 Full-Column Parameters · Unseen Deployed Arm, n = 20)</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Parameter (52 Full-Column Parameters)</th><th>Level</th><th>Organizer Ref.</th><th>3D Ray-Trace CRB</th><th>Uncal. Laplace (W/C/N over 20)</th><th>Split-Calibrated Mode (W/C/N)</th></tr></thead>
+          <tbody>{id_rows_l3_html}</tbody>
+        </table>
+      </div>
+    </div>
+''') if has_l3 else ''
+
+    l3_forensic_cards = (f'''
+        <div class="audit-item">
+          <span class="tag tag-info">Level 3 Floor &amp; Non-Convergence</span>
+          <h3>Level 3 Unseen Columns 232, 246 &amp; 247</h3>
+          <p>Calibration locked fixed-order sweeps near the 1.0 floor (c = {l3_fs_c:.4f} vs Fisher comparator {l3_sf_c:.4f}). Deployed mean coverage is {l3_fs_cov:.1f}% (mean {l3_fs_cal:.3f}, minimum 0.547) with three unseen columns at or below 57.7% coverage (Columns 232: 57.7%, 246: 57.7%, and Column 247 non-converged with 16 clipped frames: 53.8% coverage, 2.80 mm axial error, chi-squared per valid residual 3.01), all 20/20 clearing 0.50 with 0 time-limit stops.</p>
+        </div>
+        <div class="audit-item">
+          <span class="tag tag-warn">Comparator Time Limits</span>
+          <h3>Level 3 Comparator Stages (Columns 230 &amp; 231)</h3>
+          <p>Deployed fixed-order sweeps completed 20/20 runs with {l3_fs_stopped} time-limit stops and 0 skipped stages. Comparator open-loop Fisher hit {l3_sf_stopped} stage time-limit stops under concurrent host load (Column 230 second polish stage, Column 231 joint stage; both still completed 150/150 frames and 0 skipped stages).</p>
+        </div>
+''') if has_l3 else ''
+
+    inv_audit_txt = (
+        f'{n_inv}/{n_inv} pairs on Level 1/2 ({inv_diff:.3f} mm) and {l3_n_inv}/{l3_n_inv} pairs on Level 3 ({l3_inv_diff:.3f} mm) matched with zero false alarms.'
+        if has_l3 else
+        f'{n_inv}/{n_inv} exact order-reversed pairs on Level 1 and Level 2 matched with {inv_diff:.3f} mm maximum axial difference and zero false alarms.'
+    )
+    p2_audit_txt = (
+        f'Zero hidden-geometry identities detected across {p2_rows} Level 1 rows and {l3_p2_rows:,} Level 3 rows ({p2_hits + l3_p2_hits} hits).'
+        if has_l3 else
+        f'Zero hidden-geometry identities detected across {p2_rows} probe rows and 16 observable features ({p2_hits} hits).'
+    )
+    par_audit_txt = (
+        f'512-ray reference agreement: Level 2 {par_nm:.2f} nm / {par_urad:.2f} urad / {par_um:.2f} um; Level 3 {l3_par_nm:.2f} nm specimen, {l3_par_cur:.2e} beam-current rel. err., 0 hysteresis mismatches.'
+        if has_l3 else
+        f'512-ray agreement against the reference tracer: {par_nm:.2f} nm specimen, {par_urad:.2f} urad tilt, and {par_um:.2f} um camera maxima.'
+    )
+    http_audit_txt = (
+        f'solve.py completed Level 1 ({http_l1_s:.1f} s, {http_l1_sc:.3f}), Level 2 ({http_l2_s:.1f} s, {http_l2_sc:.3f}), Level 3 ({l3_http_s:.1f} s, {l3_http_sc:.3f}, 53.033 acq), and pre-connect deadline fallbacks ({http_l2_dl_s:.3f} s L2, {l3_http_dl_s:.3f} s L3).'
+        if has_l3 else
+        f'solve.py completed Level 1 ({http_l1_s:.1f} s, {http_l1_sc:.3f}), Level 2 ({http_l2_s:.1f} s, {http_l2_sc:.3f} vs. 0.882 isolated via 0.26% axial tie), and L2 deadline fallback in {http_l2_dl_s:.3f} s.'
+    )
+    frame_audit_txt = (
+        f'Level 2 unseen: {l2_valid_obs:,} valid finite observables ({l2_clipped} clipped, {l2_low} low-count). Level 3 unseen (deployed): {l3_valid_obs:,} valid observables ({l3_clipped} clipped, {l3_low} low-count), filtered cleanly.'
+        if has_l3 else
+        f'{l2_valid_obs:,} valid finite observables (0 NaN/Inf) across Level 2 unseen runs; {l2_clipped} saturated and {l2_low} low-count caustic-deflection extrema were filtered cleanly by the solver.'
+    )
+    l3_limit_sentence = (
+        f'Level 3 unseen paired raw difference vs. fixed sweeps spans zero (+0.0296, 95% CI [-0.0006, +0.0655]); pre-specified selection keeps fixed-order sweeps deployed at c = {l3_fs_c:.4f}.'
+        if has_l3 else
+        'Level 3 (52 parameters) returns blueprint values and prior uncertainties in under 0.2 s.'
+    )
 
     page = f'''<!DOCTYPE html>
 <html lang="en">
@@ -1943,7 +2227,7 @@ main {{ padding:22px 0 48px; }}
 .panel {{ display:block; margin-bottom:28px; }}
 .js-ready .panel {{ display:none; }}
 .js-ready .panel.active {{ display:block; }}
-.kpis {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; margin-bottom:18px; }}
+.kpis {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(195px,1fr)); gap:14px; margin-bottom:18px; }}
 .kpi {{ background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px;
         border-top:3px solid var(--teal); }}
 .kpi.blue {{ border-top-color:var(--blue); }}
@@ -1995,11 +2279,11 @@ footer {{ border-top:1px solid var(--line); padding:18px 0 32px; font-size:12.5p
 <body>
 <header>
   <div class="wrap">
-    <h1>Resolving the Accuracy–Calibration Trap in Nonlinear 3D Microscope Column Inversion</h1>
+    <h1>Exposing and Avoiding the Accuracy–Calibration Trap in Nonlinear 3D Microscope Column Inversion</h1>
     <p class="subtitle">Machine Learning for Microscopy Hackathon 3 (MLM3) · Challenge 2.4 · Team Z² Probe · Kun Zhao (Team Leader; Department of Oral Rehabilitation and Regenerative Medicine) &amp; Ziyi Wang (Department of Advanced International and Information Dentistry), Graduate School of Medicine, Dentistry and Pharmaceutical Sciences, Okayama University, Japan</p>
     <div class="links">
       <a href="{repo_url}">MIT GitHub Repository</a>
-      <a href="{rel_url}">2-Page Report PDF &amp; 2-Minute Video (v1.0.0)</a>
+      <a href="{rel_url}">2-Page Report PDF &amp; 2-Minute Video ({rel_tag})</a>
       <a href="{dash_url}">Detailed Online Dashboard</a>
     </div>
   </div>
@@ -2010,8 +2294,9 @@ footer {{ border-top:1px solid var(--line); padding:18px 0 32px; font-size:12.5p
     <button class="tab-btn active" data-tab="overview">1. Overview &amp; Trap</button>
     <button class="tab-btn" data-tab="level1">2. Level 1 Unseen (18 Params)</button>
     <button class="tab-btn" data-tab="level2">3. Level 2 Unseen (33 Params)</button>
-    <button class="tab-btn" data-tab="crb">4. Identifiability &amp; CRB</button>
-    <button class="tab-btn" data-tab="forensics">5. Outlier Forensics &amp; Audit</button>
+    {l3_tab_btn}
+    <button class="tab-btn" data-tab="crb">{crb_num}. Identifiability &amp; CRB</button>
+    <button class="tab-btn" data-tab="forensics">{for_num}. Outlier Forensics &amp; Audit</button>
   </div>
 </nav>
 
@@ -2028,26 +2313,27 @@ footer {{ border-top:1px solid var(--line); padding:18px 0 32px; font-size:12.5p
         <div class="kpi-val">{l2_sf_cal:.3f}</div>
         <div class="kpi-sub">33 parameters · {l2_sf_z:.3f} mm axial error (median {l2_sf_zmed:.3f} mm) · {l2_sf_rot:.3f}° rotation · {l2_sf_cov:.1f}% coverage</div>
       </div>
+      {l3_kpi_html}
       <div class="kpi">
         <div class="kpi-lbl">Unseen Robustness</div>
-        <div class="kpi-val">40 / 40 &gt; 0.50</div>
-        <div class="kpi-sub">Every unseen Level 1 and Level 2 column clears 0.50 · 0 pretrained neural weights required</div>
+        <div class="kpi-val">{rob_val}</div>
+        <div class="kpi-sub">{rob_sub}</div>
       </div>
       <div class="kpi amber">
         <div class="kpi-lbl">Acquisition Efficiency</div>
-        <div class="kpi-val">1.32% – 1.65%</div>
-        <div class="kpi-sub">39.60 acq (Level 1) and 49.50 acq (Level 2) out of 3,000 weighted budget</div>
+        <div class="kpi-val">{eff_val}</div>
+        <div class="kpi-sub">{eff_sub}</div>
       </div>
     </div>
 
     <div class="card">
       <h2>Central Finding: The Accuracy–Calibration Trap</h2>
-      <p>On 20 unseen Level 1 columns, closed-loop active probing (H1) achieves the lowest raw axial error ({l1_ac_z:.3f} mm, {l1_red_ac:.1f}% below fixed sweeps; raw score {l1_ac_raw:.3f}). However, one calibration outlier (Column 29, chi-squared per valid residual 1983.3; cause unresolved) inflates its calibration multiplier 6.4x above leave-one-out (3.711 to 23.836, 7.2x static Fisher), cutting its calibrated score to {l1_ac_cal:.3f}. Open-loop Schur-complement Fisher ordering (H2) avoids that tail jump, leading both Level 1 ({l1_sf_cal:.3f}) and Level 2 ({l2_sf_cal:.3f}) with zero neural training weights.</p>
+      <p>On 20 unseen Level 1 columns, closed-loop active probing (H1) achieves the lowest raw axial error ({l1_ac_z:.3f} mm, {l1_red_ac:.1f}% below fixed sweeps; raw score {l1_ac_raw:.3f}). However, one calibration outlier (Column 29, where partial-data refits selected a high-excitation double-crossover caustic block with chi-squared per valid residual 1983.3) inflates its calibration multiplier 6.4x above leave-one-out (3.711 to 23.836, 7.2x static Fisher), cutting its calibrated score to {l1_ac_cal:.3f}. Open-loop Schur-complement Fisher ordering (H2) avoids that tail jump, leading both Level 1 ({l1_sf_cal:.3f}) and Level 2 ({l2_sf_cal:.3f}) with zero neural training weights.{trap_l3_note}</p>
       {trap_svg}
     </div>
 
     <div class="card">
-      <h2>Unified Performance Summary Across 140 Isolated Simulated Column Runs</h2>
+      <h2>Unified Performance Summary Across {n_runs_banner}</h2>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Level</th><th>Method</th><th>Design (n = 10)</th><th>Calibration (scale)</th><th>Unseen Score</th><th>Raw / Axial Error</th><th>±2σ Coverage (Min)</th><th>Well / Coarse / Not</th></tr></thead>
@@ -2066,14 +2352,14 @@ footer {{ border-top:1px solid var(--line); padding:18px 0 32px; font-size:12.5p
       <div class="gif-grid">
         <div class="gif-card">
           <img src="{raw_base}/gif1_column_ray_caustics.gif" alt="3D ray caustic evolution" loading="lazy">
-          <div class="cap"><strong>1. Smooth 3D Ray Caustics:</strong> 19-ray Hermite-tapered RK4 trajectories converging from blueprint prior to calibrated 33-parameter output.</div>
+          <div class="cap"><strong>1. Smooth 3D Ray Caustics:</strong> 19-ray Hermite-tapered RK4 trajectories converging from blueprint prior to calibrated full-column output.</div>
         </div>
         <div class="gif-card">
           <img src="{raw_base}/gif2_accuracy_calibration_trap.gif" alt="Accuracy-Calibration Trap mechanism" loading="lazy">
-          <div class="cap"><strong>2. Accuracy–Calibration Trap:</strong> Linear caustic collapse (0.220), H1 calibration reversal (23.84x scale), and H2 stability across L1 and L2.</div>
+          <div class="cap"><strong>2. Accuracy–Calibration Trap:</strong> Linear caustic collapse (0.220), H1 calibration reversal (23.84x scale), and H2 stability across L1, L2, and L3.</div>
         </div>
         <div class="gif-card">
-          <img src="{raw_base}/gif3_l1_l2_trajectories_crb.gif" alt="L1 and L2 unseen trajectories and CRB step-down" loading="lazy">
+          <img src="{raw_base}/gif3_l1_l2_trajectories_crb.gif" alt="Unseen trajectories and CRB step-down" loading="lazy">
           <div class="cap"><strong>3. Trajectories &amp; Identifiability Step-Down:</strong> Unseen axial errors paired with idealized CRB to split-calibrated tier compression.</div>
         </div>
         <div class="gif-card">
@@ -2107,7 +2393,7 @@ footer {{ border-top:1px solid var(--line); padding:18px 0 32px; font-size:12.5p
 
     <div class="card">
       <h2>Fourfold Lower Exposure Check (Level 1 Design Columns, n = 10)</h2>
-      <p>Reducing frame exposure fourfold from 0.01 s to 0.0025 s (mean 1.56x10⁷ electrons per frame, zero clipped frames) shifted scores by less than 0.001 across all methods: open-loop Fisher {s1_sf:.3f} ({s1_sf_z:.3f} mm axial error vs. 0.229 mm), fixed sweep {s1_fs:.3f}, and active probing {s1_ac:.3f}. Optimization convergence error outweighs shot noise in this 8x8-binned detector regime.</p>
+      <p>Reducing frame exposure fourfold from 0.01 s to 0.0025 s (mean 1.56x10⁷ electrons per frame, zero clipped frames) shifted scores by less than 0.001 across all methods: open-loop Fisher {s1_sf:.3f} ({s1_sf_z:.3f} mm axial error vs. {l1_des_sf_z:.3f} mm at 0.01 s), fixed sweep {s1_fs:.3f}, and active probing {s1_ac:.3f}, indicating optimization convergence error outweighs shot noise in this 8x8-binned detector regime.</p>
     </div>
   </section>
 
@@ -2134,39 +2420,41 @@ footer {{ border-top:1px solid var(--line); padding:18px 0 32px; font-size:12.5p
       </div>
     </div>
   </section>
-
+  {l3_panel_html}
   <section id="tab-crb" class="panel">
     <div class="card">
       <h2>Realized Identifiability Step-Down: Idealized Bounds vs. Nonlinear Reality</h2>
-      <p>First-order paraxial replica bounds match only 8/18 Level 1 (8/6/4; camera-only 0/7/11), 17/33 Level 2, and 34/52 Level 3 reference labels. Idealized 3D ray-tracing Cramér–Rao bounds predict <strong>18/0/0</strong> (Level 1) and <strong>33/0/0</strong> (Level 2; organizer reference 31/2/0). Blind nonlinear inversion compresses uncalibrated Laplace estimates to 14.9/3.1/0.0 and 22.1/10.9/0.0, and split calibration certifies <strong>12.1/4.6/1.3</strong> (67% well-identified) and <strong>18.1/6.7/8.2</strong> (55% well-identified). On Level 3 (52 parameters), aperture current plus paired hysteresis sweeps lift idealized bounds from 7/15/30 (camera-only) to 13/16/23 (vs. 3/15/34 single-sweep), while the deployed Level 3 endpoint returns blueprint values and prior uncertainties cleanly.</p>
+      <p>First-order paraxial replica bounds match only 8/18 Level 1 (8/6/4; camera-only 0/7/11), 17/33 Level 2, and 34/52 Level 3 reference labels. Idealized 3D ray-tracing Cramér–Rao bounds predict <strong>18/0/0</strong> (Level 1) and <strong>33/0/0</strong> (Level 2; organizer reference 31/2/0). Blind nonlinear inversion compresses uncalibrated Laplace estimates to 14.9/3.1/0.0 and 22.1/10.9/0.0, and split calibration certifies <strong>12.1/4.6/1.3</strong> (67% well-identified) and <strong>18.1/6.7/8.2</strong> (55% well-identified).{crb_l3_text}</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Parameter (33 Full-Column Parameters)</th><th>Level</th><th>Organizer Ref.</th><th>3D Ray-Trace CRB</th><th>Uncal. Laplace (W/C/N over 20)</th><th>Split-Calibrated Mode (W/C/N)</th></tr></thead>
-          <tbody>{"".join(id_rows_html)}</tbody>
+          <tbody>{id_rows_l2_html}</tbody>
         </table>
       </div>
     </div>
+    {l3_ident_card}
   </section>
 
   <section id="tab-forensics" class="panel">
     <div class="card">
-      <h2>Outlier Forensics: Root Causes &amp; Honest Convergence Limits</h2>
+      <h2>Outlier Forensics: Diagnosed Failure Regimes &amp; Convergence Limits</h2>
       <div class="audit-grid">
         <div class="audit-item">
-          <span class="tag tag-warn">Calibration Outlier</span>
+          <span class="tag tag-warn">Regime I · Caustic Trap</span>
           <h3>Level 1 Calibration Column 29 (Active Probing)</h3>
-          <p>Chi-squared per valid residual reached 1983.3 (cause unresolved), inflating active probing's split calibration multiplier 6.4x above leave-one-out (3.711 to 23.836) and reversing its calibrated score from 0.919 raw to 0.831.</p>
+          <p>Partial-data refits selected a high-excitation double-crossover caustic block (chi-squared per valid residual 1983.3), pushing the pooled nearest-rank 95th-percentile residual ratio (rank 171 of 180; maximum 106.4) 6.4x above leave-one-out (3.711 to 23.836) and reversing active probing's calibrated score from 0.919 raw to 0.831.</p>
         </div>
         <div class="audit-item">
-          <span class="tag tag-warn">Unseen Fit Outliers</span>
+          <span class="tag tag-warn">Regime II · Non-Converged Cap</span>
           <h3>Level 1 Unseen Columns 30 &amp; 33</h3>
-          <p>Column 30 converged to a local minimum (score 0.649, 22.2% coverage, 1.748 mm axial error), whereas Column 33 reached the 30-iteration budget cap without converging (score 0.681, 27.8% coverage, 1.409 mm, chi-squared per valid residual 17.62).</p>
+          <p>Column 30 converged to a Regime II sliding-column axial minimum (score 0.649, 22.2% coverage, 1.748 mm axial error, chi-squared per valid residual 0.80), whereas Column 33 reached the 30-iteration budget cap without converging (score 0.681, 27.8% coverage, 1.409 mm, chi-squared per valid residual 17.62).</p>
         </div>
         <div class="audit-item">
-          <span class="tag tag-info">Conservative Coverage</span>
-          <h3>Level 2 Unseen Column 143</h3>
-          <p>Converged to a local minimum (1.93 mm axial error, chi-squared per valid residual 4.65, score 0.736) while maintaining 100% calibrated 2-sigma coverage because split calibration (x2.913) widened parameter intervals sufficiently to cover the fit error.</p>
+          <span class="tag tag-info">Regime II · Conservative Cov.</span>
+          <h3>Level 2 Unseen Column 143 &amp; Sliding-Column Mode</h3>
+          <p>Fisher eigendecomposition shows specimen-out frames carry a 99.2%-pure rigid axial translation gauge mode lifted 7.6x by 4 specimen frames (4.72x by 7 anchors on Level 3). Column 143 converged along this mode (1.93 mm axial error, chi-squared per valid residual 4.65, score 0.736) while maintaining 100% calibrated 2-sigma coverage at scale x2.913.</p>
         </div>
+        {l3_forensic_cards}
       </div>
     </div>
 
@@ -2176,42 +2464,43 @@ footer {{ border-top:1px solid var(--line); padding:18px 0 32px; font-size:12.5p
         <div class="audit-item">
           <span class="tag tag-pass">PASS</span>
           <h3>Order Invariance Control</h3>
-          <p>{n_inv}/{n_inv} exact order-reversed pairs on Level 1 and Level 2 matched with {inv_diff:.3f} mm maximum axial difference and zero false alarms.</p>
+          <p>{inv_audit_txt}</p>
         </div>
         <div class="audit-item">
           <span class="tag tag-pass">PASS</span>
           <h3>Feature-Leakage Scan</h3>
-          <p>Zero hidden-geometry identities detected across {p2_rows} probe rows and 16 observable features ({p2_hits} hits).</p>
+          <p>{p2_audit_txt}</p>
         </div>
         <div class="audit-item">
           <span class="tag tag-pass">PASS</span>
           <h3>3D Ray-Tracing Blueprint Parity</h3>
-          <p>512-ray agreement against the reference tracer: {par_nm:.2f} nm specimen, {par_urad:.2f} urad tilt, and {par_um:.2f} um camera maxima.</p>
+          <p>{par_audit_txt}</p>
         </div>
         <div class="audit-item">
           <span class="tag tag-pass">PASS</span>
           <h3>Blind Isolation &amp; Completion</h3>
-          <p>All 140 isolated runs completed with zero rejected tool calls, verified cold caches, and zero leaked shared-memory buffers.</p>
+          <p>All {n_unseen_runs} unseen isolated runs ({n_unseen_cols} columns) and {n_cal_runs} calibration runs completed with zero rejected tool calls, verified cold caches, and zero leaked shared-memory buffers.</p>
         </div>
         <div class="audit-item">
           <span class="tag tag-pass">PASS</span>
           <h3>Headless HTTP Server &amp; Fallback</h3>
-          <p>solve.py completed Level 1 ({http_l1_s:.1f} s, {http_l1_sc:.3f}), Level 2 ({http_l2_s:.1f} s, {http_l2_sc:.3f} vs. 0.882 isolated; cause unlogged), and deadline fallback in 0.297 s.</p>
+          <p>{http_audit_txt}</p>
         </div>
         <div class="audit-item">
           <span class="tag tag-info">RECORDED</span>
           <h3>Detector Frame Diagnostics</h3>
-          <p>{l2_valid_obs:,} valid finite observables (0 NaN/Inf) across Level 2 unseen runs; {l2_clipped} saturated and {l2_low} low-count caustic-deflection extrema were filtered cleanly by the solver.</p>
+          <p>{frame_audit_txt}</p>
         </div>
       </div>
     </div>
 
     <div class="card">
-      <h2>Scope, Honest Empirical Limits &amp; Offline CPU Reproduction</h2>
-      <p>All measurements come from the simulated 300 keV EDMORE/emtwin digital twin; transfer to physical Titan 300 or JEOL columns (including detector point-spread functions, thermal drift, and minor-loop hysteresis) remains future work. At n = 20 unseen columns per level, paired raw confidence intervals over fixed sweeps span zero (Level 1 static -0.039 to +0.059, active -0.013 to +0.075; Level 2 axial -0.140 to +0.346 mm, score -0.018 to +0.059, sign test p = 0.26). Level 2's 99.7% coverage reflects two calibration columns lifting scale from leave-one-out 1.65/1.93 to 2.913. Level 3 (52 parameters) returns blueprint values and prior uncertainties in under 0.2 s.</p>
+      <h2>Scope, Provenance, Empirical Limits &amp; Offline CPU Reproduction</h2>
+      <p>All measurements come from the simulated 300 keV EDMORE/emtwin digital twin; transfer to physical Titan 300 or JEOL columns (including detector point-spread functions, thermal drift, and minor-loop hysteresis) remains future work. At n = 20 unseen columns per level, Fisher-vs-fixed paired raw confidence intervals span zero (Level 1 static -0.039 to +0.059, active -0.013 to +0.075; Level 2 axial -0.140 to +0.346 mm, score -0.018 to +0.059, sign test p = 0.26). Deployed coverage trails nominal on Level 3 (88.9%, min 53.8%) and Level 1 (92.5%, min 22.2%), while Level 2's 99.7% coverage reflects two calibration columns lifting scale from leave-one-out 1.65/1.93 to 2.913. {l3_limit_sentence}</p>
+      <p><strong>Provenance &amp; attribution:</strong> All Challenge 2.4 solvers (Levels 1–3), smooth 3D RK4 models, Fisher ordering, split calibration, solve.py adapter, unseen benchmarks, figures, GIFs, dashboard, report, and video were built Dec 15–17; the generic subprocess-isolation shell (evaluator.py, episode.py, instrument.py, log.py, tasks.py, tools.py) comes from our pre-hackathon MIT-licensed preparation framework. External Apache-2.0 simulators (EDMORE 82263a15 &amp; MLM3_Challenges 7043f1dd) are never vendored; companion video narration uses open-source IndexTTS 2.5 (Apache-2.0) in Member 1's voice (audio only). Team Z² Probe directed design, validation, and submission decisions with AI coding and editorial assistants.</p>
       <pre>make install        # Install MIT package &amp; pytest (CPU only, 0 neural model weights)
 make replay         # Verify solve.py CLI &amp; rebuild this HTML dashboard offline (&lt; 5 s)
-make verify-stats   # Cross-check 26 headline stats + lockfile parity + 3 mutation checks (&lt; 1 s)
+make verify-stats   # Cross-check headline stats + lockfile parity + mutation checks (&lt; 1 s)
 make test           # Run offline unit, adapter, 3D RK4 &amp; dashboard tests</pre>
     </div>
   </section>
@@ -2256,6 +2545,7 @@ make test           # Run offline unit, adapter, 3D RK4 &amp; dashboard tests</p
   }});
   bindFilter('f-l1', 'tbl-l1');
   bindFilter('f-l2', 'tbl-l2');
+  bindFilter('f-l3', 'tbl-l3');
 }})();
 </script>
 </body>

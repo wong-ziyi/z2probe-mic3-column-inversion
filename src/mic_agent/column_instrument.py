@@ -128,9 +128,10 @@ FROZEN_L1_ARMS = (
     'gauss_newton_active_a_optimal',
     'hybrid_gn_ml_residual',
 )
-DEFAULT_MAX_ACQUISITIONS_BY_LEVEL: dict[str, int] = {'L1': 112, 'L2': 140, 'L3': 200}
+DEFAULT_MAX_ACQUISITIONS_BY_LEVEL: dict[str, int] = {'L1': 112, 'L2': 140, 'L3': 150}
 FROZEN_L2_ARMS = ('nominal_design', 'l2_rk4_fixed_sweep', 'l2_rk4_static_fisher')
-FROZEN_ARMS_BY_LEVEL: dict[str, tuple[str, ...]] = {'L1': FROZEN_L1_ARMS, 'L2': FROZEN_L2_ARMS}
+FROZEN_L3_ARMS = ('nominal_design', 'l3_rk4_fixed_sweep', 'l3_rk4_static_fisher')
+FROZEN_ARMS_BY_LEVEL: dict[str, tuple[str, ...]] = {'L1': FROZEN_L1_ARMS, 'L2': FROZEN_L2_ARMS, 'L3': FROZEN_L3_ARMS}
 
 
 # ---------------------------------------------------------------- errors

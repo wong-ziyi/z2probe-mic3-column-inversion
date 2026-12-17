@@ -44,6 +44,7 @@ _HAS_BWRAP_ISOLATION = (
     _HAS_EDMORE_ORACLE
     and shutil.which('bwrap') is not None
     and not Path(sys.prefix).resolve().is_relative_to(Path('/usr'))
+    and not Path(sys.base_prefix).resolve().is_relative_to(Path('/usr'))
 )
 
 
@@ -335,6 +336,7 @@ def test_l2_fixed_design_and_entrypoints(model, designs):
     assert callable(rk.l2_rk4_fixed_sweep) and callable(rk.l2_rk4_static_fisher) and callable(rk.solve)
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(
     not _HAS_BWRAP_ISOLATION,
     reason='Requires bubblewrap (bwrap), a virtualenv outside /usr, and the external EDMORE simulator',
