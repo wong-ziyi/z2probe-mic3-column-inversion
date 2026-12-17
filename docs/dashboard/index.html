@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230d9488'/%3E%3Ctext x='8' y='12' text-anchor='middle' font-size='10' font-family='sans-serif' font-weight='700' fill='%23ffffff'%3EZ%3C/text%3E%3C/svg%3E">
 <title>Team Z² Probe · Detailed Online Dashboard · MLM3 Challenge 2.4</title>
 <style>
 :root { --bg:#f8fafc; --card:#ffffff; --ink:#0f172a; --muted:#475569; --line:#e2e8f0;
@@ -83,9 +84,10 @@ footer { border-top:1px solid var(--line); padding:18px 0 32px; font-size:12.5px
     <h1>Exposing and Avoiding the Accuracy–Calibration Trap in Nonlinear 3D Microscope Column Inversion</h1>
     <p class="subtitle">Machine Learning for Microscopy Hackathon 3 (MLM3) · Challenge 2.4 · Team Z² Probe · Kun Zhao (Team Leader; Department of Oral Rehabilitation and Regenerative Medicine) &amp; Ziyi Wang (Department of Advanced International and Information Dentistry), Graduate School of Medicine, Dentistry and Pharmaceutical Sciences, Okayama University, Japan</p>
     <div class="links">
-      <a href="https://github.com/wong-ziyi/z2probe-mic3-column-inversion">MIT GitHub Repository</a>
-      <a href="https://github.com/wong-ziyi/z2probe-mic3-column-inversion/releases/tag/v1.1.0">2-Page Report PDF &amp; 2-Minute Video (v1.1.0)</a>
-      <a href="https://www.wong-ziyi.com/z2probe-mic3-column-inversion/">Detailed Online Dashboard</a>
+      <a href="https://github.com/wong-ziyi/z2probe-mic3-column-inversion" target="_blank" rel="noopener noreferrer">MIT GitHub Repository</a>
+      <a href="https://github.com/wong-ziyi/z2probe-mic3-column-inversion/releases/download/v1.1.0/Z2Probe_Challenge_2.4_Report.pdf" target="_blank" rel="noopener noreferrer">2-Page Report PDF (v1.1.0)</a>
+      <a href="https://youtu.be/vDgrzVl7l5I" target="_blank" rel="noopener noreferrer">2-Minute Video (YouTube)</a>
+      <a href="https://github.com/wong-ziyi/z2probe-mic3-column-inversion/releases/tag/v1.1.0" target="_blank" rel="noopener noreferrer">Release v1.1.0 Archive</a>
     </div>
   </div>
 </header>
@@ -2683,7 +2685,7 @@ footer { border-top:1px solid var(--line); padding:18px 0 32px; font-size:12.5px
     <div class="card">
       <h2>Scope, Provenance, Empirical Limits &amp; Offline CPU Reproduction</h2>
       <p>All measurements come from the simulated 300 keV EDMORE/emtwin digital twin; transfer to physical Titan 300 or JEOL columns (including detector point-spread functions, thermal drift, and minor-loop hysteresis) remains future work. At n = 20 unseen columns per level, Fisher-vs-fixed paired raw confidence intervals span zero (Level 1 static -0.039 to +0.059, active -0.013 to +0.075; Level 2 axial -0.140 to +0.346 mm, raw score -0.018 to +0.059, calibrated total 13/20 wins with two-sided sign test p = 0.26). Deployed coverage trails nominal on Level 3 (88.9%, min 53.8%) and Level 1 (92.5%, min 22.2%), while Level 2's 99.7% coverage reflects two calibration columns lifting scale from leave-one-out 1.65/1.93 to 2.913. Level 3 unseen paired raw difference vs. fixed sweeps spans zero (+0.0296, 95% CI [-0.0006, +0.0655]); pre-specified selection keeps fixed-order sweeps deployed at c = 1.0067.</p>
-      <p><strong>Provenance &amp; attribution:</strong> All Challenge 2.4 solvers (Levels 1–3), smooth 3D RK4 models, Fisher ordering, split calibration, solve.py adapter, unseen benchmarks, figures, GIFs, dashboard, report, and video were built Dec 15–17; the generic subprocess-isolation shell (evaluator.py, episode.py, instrument.py, log.py, tasks.py, tools.py) comes from our pre-hackathon MIT-licensed preparation framework. External Apache-2.0 simulators (EDMORE 82263a15 &amp; MLM3_Challenges 7043f1dd) are never vendored; companion video narration uses open-source IndexTTS 2.5 (Apache-2.0) in the team leader's voice (audio only). Team Z² Probe directed design, validation, and submission decisions with AI coding, review, and editorial assistants.</p>
+      <p><strong>Provenance &amp; attribution:</strong> All Challenge 2.4 solvers (Levels 1–3), smooth 3D RK4 models, Fisher ordering, split calibration, solve.py adapter, unseen benchmarks, figures, GIFs, dashboard, report, and video were built Dec 15–17; the generic subprocess-isolation shell (evaluator.py, episode.py, instrument.py, log.py, tasks.py, tools.py) comes from our pre-hackathon MIT-licensed preparation framework. External Apache-2.0 simulators (EDMORE 82263a15 &amp; MLM3_Challenges 7043f1dd) are never vendored; companion video narration uses open-source IndexTTS 2.5 (Apache-2.0) in the voices of Kun Zhao (slides 1, 3, 5, 7) and Ziyi Wang (slides 2, 4, 6), with LatentSync 1.6 synchronizing Ziyi Wang's lip movements. Team Z² Probe directed design, validation, and submission decisions with AI coding, review, and editorial assistants.</p>
       <pre>make install        # Install MIT package &amp; pytest (CPU only, 3 split-calibrated scalars)
 make replay         # Verify solve.py CLI &amp; rebuild this HTML dashboard offline (&lt; 5 s)
 make verify-stats   # Cross-check headline stats + lockfile parity + mutation checks (&lt; 1 s)
