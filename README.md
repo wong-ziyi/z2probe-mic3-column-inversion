@@ -43,12 +43,12 @@ Scores weight parameter accuracy by 60% and ±2σ interval quality by 40% (`0.6 
 
 ```json
 {
-  "team": "Z2 Probe", "level": "L3", "seed": 210, "images": 150, "acquisitions": 53.033, "seconds": 279.6,
-  "estimates": {"c1_lens": {"z_mm": [23.81, 1.38], "hysteresis": [0.00684, 0.00072]}, "diffraction_lens": {"z_mm": [1061.4, 0.44], "gain": [1.019, 0.0021]}},
-  "identifiability": {"c1_lens.z_mm": "not", "c1_lens.hysteresis": "coarse", "diffraction_lens.z_mm": "coarse", "diffraction_lens.gain": "well"}
+  "team": "Z2 Probe", "level": "L3", "seed": 210, "images": 150, "acquisitions": 53.033, "seconds": 452.6,
+  "estimates": {"c1_lens": {"z_mm": [537.01, 1.49], "hysteresis": [0.00499, 0.00019]}, "diffraction_lens": {"z_mm": [1062.97, 0.61], "gain": [1.0078, 0.0027]}},
+  "identifiability": {"c1_lens.z_mm": "not", "c1_lens.hysteresis": "well", "diffraction_lens.z_mm": "coarse", "diffraction_lens.gain": "well"}
 }
 ```
-*(Schema excerpt matching the metadata of our local HTTP `solve.py --level L3 --seed 210` verification run [solver `279.6 s`, client wall `280.2 s`, score `0.824`, accuracy `0.829`, interval `0.818`, tiers `22/17/13`, zero label mismatches under `tem_twin3.column_oracle.score.score`]; the displayed parameter estimate values are illustrative, and full metadata receipts are archived in `bench/results/2026-12-17-column-2-4-solve-http-smoke-l3/http_smoke_receipt.json` alongside Level 1 and Level 2 receipts.)*
+*(Excerpt directly from our live fresh-clone HTTP `solve.py --level L3 --seed 210` replay against `mlm3.column_oracle.server` [score `0.824`, accuracy `0.828`, interval `0.817`, tiers `22/17/13`, all 52 tiers matching the calibrated `σ / prior_σ` threshold rule under `mlm3.column_oracle.score`]; archived earlier receipt `280.2 s`, `0.824` [accuracy `0.829`, interval `0.818`] is preserved in `bench/results/2026-12-17-column-2-4-solve-http-smoke-l3/http_smoke_receipt.json` alongside Level 1 and Level 2 receipts.)*
 
 ---
 
@@ -70,20 +70,31 @@ make test           # full offline pytest suite (234 passed, 6 optional skipped,
 
 ### 2. Run `solve.py` Against a Local Column Server (Levels 1, 2, and 3 · Optional External Simulator)
 
-Start a separate instance of the pinned upstream column server in its external simulator environment (EDMORE + `MLM3_Challenges`) for each level and seed, then invoke `solve.py`:
+Use **two terminals** with the external simulator installed (`MLM3_Challenges` + `EDMORE`, `export EDMORE=/path/to/EDMORE`; `mlm3.column_oracle.server` re-exports `tem_twin3.column_oracle.server`, so either module name works). `solve.py` accepts any non-negative organizer seed (including the Challenge README example `--seed 3` and secret seeds `≥ 1000`), completing in ~`200–450 s` (`< 10%` of the `5,400 s` / `1.5 h` limit) depending on host load.
 
+**Terminal 1 — start the foreground column server (one server per level & seed):**
 ```bash
-# Level 1 (seed 11: reproduces score 0.905 in ~201 s, 1.32% budget)
-python -B -m tem_twin3.column_oracle.server --level L1 --seed 11 --host 127.0.0.1 --port 8790 --budget 3000
+export EDMORE=/path/to/EDMORE
+export PYTHONPATH=/path/to/MLM3_Challenges
+python -B -m mlm3.column_oracle.server --level L1 --seed 11  --host 127.0.0.1 --port 8790 --budget 3000
+# Or Level 2 (seed 110, port 8791) / Level 3 (seed 210, port 8792) / official example (--level L1 --seed 3)
+```
+
+**Terminal 2 — run `solve.py` (with `EDMORE`/`MLM3_Challenges` importable for `ColumnClient`) and score practice seeds:**
+```bash
+export EDMORE=/path/to/EDMORE
+export PYTHONPATH=/path/to/MLM3_Challenges
+# Level 1 (seed 11: score 0.905, 1.32% budget; archived receipt 201.4 s / fresh replay 244.9 s)
 python solve.py --level L1 --seed 11 --url http://127.0.0.1:8790 --out runs/L1_11.json --team "Z2 Probe"
+python -B -m mlm3.column_oracle.score runs/L1_11.json
 
-# Level 2 (seed 110: reproduces score 0.892 in ~231 s, 1.65% budget)
-python -B -m tem_twin3.column_oracle.server --level L2 --seed 110 --host 127.0.0.1 --port 8791 --budget 3000
+# Level 2 (seed 110: score 0.892, 1.65% budget; archived receipt 230.9 s / fresh replay 208.1 s)
 python solve.py --level L2 --seed 110 --url http://127.0.0.1:8791 --out runs/L2_110.json --team "Z2 Probe"
+python -B -m mlm3.column_oracle.score runs/L2_110.json
 
-# Level 3 (seed 210: reproduces score 0.824 in ~280 s, 1.77% budget)
-python -B -m tem_twin3.column_oracle.server --level L3 --seed 210 --host 127.0.0.1 --port 8792 --budget 3000
+# Level 3 (seed 210: score 0.824, 1.77% budget; archived receipt 280.2 s / fresh replay 452.6 s)
 python solve.py --level L3 --seed 210 --url http://127.0.0.1:8792 --out runs/L3_210.json --team "Z2 Probe"
+python -B -m mlm3.column_oracle.score runs/L3_210.json
 ```
 
 *(Note: when passing a custom `--policy` callable that is not one of the built-in level arms, `solve.py` inherits the level-default calibration multiplier from `src/mic_agent/column_calibration_locked.json` unless an alternative table is provided via `--calibration-file`; `--calibration-factor` checks the expected calibration factor and rejects mismatches.)*
@@ -100,7 +111,7 @@ python solve.py --level L3 --seed 210 --url http://127.0.0.1:8792 --out runs/L3_
 
 ## Results on 60 Unseen Columns (Levels 1–3)
 
-All scores come from isolated blind evaluation on the **simulated 300 keV EDMORE/`emtwin` digital twin**; physical microscope transfer remains future experimental work. Across **60 unseen test columns** (20 per level; 200 total unseen arm runs completed with zero crashes), deployed physics-informed Bayesian 3D RK4 solvers scored above `0.50` on **all 60/60 columns** using **1.32%** (Level 1), **1.65%** (Level 2), and **1.77%** (Level 3) of the `3,000`-acquisition budget.
+All scores come from isolated blind evaluation on the **simulated 300 keV EDMORE/`emtwin` digital twin**; physical microscope transfer remains future experimental work. Across **60 unseen test columns** (internally held-out practice seeds `30–49`, `130–149`, and `230–249`, 20 per level; 200 total unseen arm runs completed with zero crashes — organizer secret seeds `≥ 1000` are evaluated separately), deployed physics-informed Bayesian 3D RK4 solvers scored above `0.50` on **all 60/60 columns** using **1.32%** (Level 1), **1.65%** (Level 2), and **1.77%** (Level 3) of the `3,000`-acquisition budget.
 
 ### Level 1: Projection System (18 Parameters · 112 Binned Frames = 39.60 Acquisitions = 1.32%)
 
@@ -169,10 +180,10 @@ flowchart LR
     classDef hidden fill:#fbefff,stroke:#8250df,color:#3e1f79
 ```
 
-Tested against a local HTTP instance of `tem_twin3.column_oracle.server`, `solve.py` completed all three levels end-to-end:
-- **Level 1** (seed 11): `201.4 s`, `39.598` acquisitions (`1.32%`), score **`0.905`** (`12/6/0`, `2.52e-8` parity with `--local`).
-- **Level 2** (seed 110): `230.9 s`, `49.497` acquisitions (`1.65%`), score **`0.892`** (`18/4/11`, zero label mismatches; prior isolated run scored `0.882`, traced to a `0.26%` multi-start residual tie along the sliding-column valley shifting only axial uncertainties while lens gains matched `0.999×–1.016×`).
-- **Level 3** (seed 210): **`280.2 s`**, `53.033` acquisitions (`1.77%`), score **`0.824`** (`22/17/13`, zero label mismatches under calibrated `1.007×` uncertainties), plus **`0.957 s`** L3 Seed 210 short-deadline fallback (`0.402`, `0` acquisitions) alongside the `0.297 s` L2 Seed 110 fallback (`0.416`).
+Tested against a local HTTP instance of `mlm3.column_oracle.server` (re-exporting `tem_twin3.column_oracle.server`), `solve.py` completed all three levels end-to-end well under the `5,400 s` (`1.5 h`) per-seed limit:
+- **Level 1** (seed 11): `39.598` acquisitions (`1.32%`), score **`0.905`** (`12/6/0`, all 18 tiers match the calibrated `σ / prior_σ` rule; archived receipt `201.4 s` with `2.52e-8` parity vs. `--local`, fresh-clone replay `244.9 s`).
+- **Level 2** (seed 110): `49.497` acquisitions (`1.65%`), score **`0.892`** (`18/4/11`, all 33 tiers match the calibrated `σ / prior_σ` rule; archived receipt `230.9 s`, fresh-clone replay `208.1 s`; prior isolated run scored `0.882`, traced to a `0.26%` multi-start residual tie along the sliding-column valley shifting only axial uncertainties while lens gains matched `0.999×–1.016×`).
+- **Level 3** (seed 210): `53.033` acquisitions (`1.77%`), score **`0.824`** (`22/17/13`, all 52 tiers match the calibrated `1.007×` `σ / prior_σ` rule; archived receipt `280.2 s`, fresh-clone replay `452.6 s`), plus **`0.957 s`** L3 Seed 210 short-deadline fallback (`0.402`, `0` acquisitions) alongside the `0.297 s` L2 Seed 110 fallback (`0.416`).
 
 ---
 
@@ -214,7 +225,7 @@ Tested against a local HTTP instance of `tem_twin3.column_oracle.server`, `solve
 ```text
 ├── solve.py                                 # Official organizer CLI (--level L1|L2|L3, --seed --url --out --team)
 ├── Makefile                                 # One-command CPU workflow: make install / replay / verify-stats / dashboard / test
-├── assets/                                  # 4 compact MIT dynamic GIFs + assets/figures/ (3 PNGs for byte-identical dashboard replay)
+├── assets/                                  # 4 compact dynamic GIFs + assets/figures/ (3 PNGs for byte-identical dashboard replay)
 ├── docs/dashboard/index.html                # Unified, 6-tab standalone HTML Detailed Online Dashboard (GitHub Pages)
 ├── src/mic_agent/
 │   ├── column_calibration_locked.json       # Pre-calibrated L1 (3.319), L2 (2.913) & L3 (1.007) multipliers & SHA-256 metadata

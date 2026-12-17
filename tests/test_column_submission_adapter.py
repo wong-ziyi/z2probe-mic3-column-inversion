@@ -1606,3 +1606,34 @@ def test_shipped_lock_missing_l3_plugin_fallback_is_unscaled(solver, tmp_path, m
                         '--calibration-factor', '1.0067391996880706',
                         '--out', str(tmp_path / 'l3_reject2.json')]) == 2
     assert len(solver.calls) == calls_before_reject2 == 3
+
+
+def test_organizer_full_range_seeds_allowed_while_internal_guard_intact(monkeypatch):
+    """Organizer CLI (allow_practice_seed + allow_protected_seed) accepts seeds 3, 7, and 1042 without weakening B-1."""
+    for s in (3, 7, 1042):
+        fake = _FakeModules(server_seed=s, server_level='L1')
+        bo = open_native_backend('oracle', 'L1', s, allow_practice_seed=True, allow_protected_seed=True,
+                                 import_module=fake)
+        assert bo.kind == 'oracle' and bo.seed == s
+        bc = open_native_backend('client', 'L1', s, url='http://127.0.0.1:8790', timeout_s=600.0,
+                                 allow_practice_seed=True, allow_protected_seed=True, import_module=fake)
+        assert bc.kind == 'client' and bc.seed == s
+    # Negative seeds, mismatched server seeds, and MIC_BENCH_SALT are still rejected in organizer mode.
+    fake_bad = _FakeModules(server_seed=3, server_level='L1')
+    with pytest.raises(SeedGuardError):
+        open_native_backend('oracle', 'L1', -1, allow_practice_seed=True, allow_protected_seed=True,
+                            import_module=fake_bad)
+    with pytest.raises(SeedGuardError, match='differs'):
+        open_native_backend('client', 'L1', 7, allow_practice_seed=True, allow_protected_seed=True,
+                            import_module=fake_bad)
+    with monkeypatch.context() as mp:
+        mp.setenv('MIC_BENCH_SALT', 'x')
+        with pytest.raises(SeedGuardError, match='SALT'):
+            open_native_backend('oracle', 'L1', 3, allow_practice_seed=True, allow_protected_seed=True,
+                                import_module=fake_bad)
+    # Internal B-1 benchmark guards remain unchanged when allow_protected_seed is False.
+    for denied in (3, 7):
+        with pytest.raises(SeedGuardError, match='denied'):
+            open_native_backend('oracle', 'L1', denied, allow_practice_seed=True, import_module=fake_bad)
+        with pytest.raises(SeedGuardError, match='denied'):
+            guard_seed('L1', denied, allow_practice_seed=True, allow_protected_seed=True)

@@ -667,6 +667,20 @@ class NativeBackend:
     warnings: list[str] = field(default_factory=list)
 
 
+def _guard_backend_seed(level: str, seed: Any, *, allow_practice_seed: bool = False,
+                        allow_protected_seed: bool = False) -> int:
+    """Apply B-1 seed guards internally, while accepting all non-negative seeds in organizer CLI mode."""
+    if allow_practice_seed and allow_protected_seed:
+        if os.environ.get('MIC_BENCH_SALT'):
+            raise SeedGuardError('MIC_BENCH_SALT is incompatible with explicit column IDs')
+        if not _is_level(level):
+            raise SeedGuardError('level must be L1, L2 or L3')
+        if type(seed) is not int or seed < 0:
+            raise SeedGuardError('column ID is permanently denied')
+        return seed
+    return guard_seed(level, seed, allow_practice_seed=allow_practice_seed, allow_protected_seed=allow_protected_seed)
+
+
 def open_native_backend(kind: str, level: str, seed: int | None = None, *, url: str = 'http://127.0.0.1:8790',
                         timeout_s: float = 600.0, prefer: str = 'edmore', twin_host: str = '127.0.0.1',
                         twin_port: int = 7524, allow_practice_seed: bool = False, allow_protected_seed: bool = False,
@@ -700,7 +714,7 @@ def open_native_backend(kind: str, level: str, seed: int | None = None, *, url: 
     elif kind in ('oracle', 'option_a'):
         if seed is None:
             raise SeedGuardError(f'backend {kind} needs an explicit seed')
-        guard_seed(level, seed, **guard)
+        _guard_backend_seed(level, seed, **guard)
         if kind == 'oracle':
             mod = _import_first(('mlm3.column_oracle', 'tem_twin3.column_oracle'), import_module)
             col = _backend_call(mod, 'ColumnOracle', level, seed)
@@ -732,7 +746,7 @@ def open_native_backend(kind: str, level: str, seed: int | None = None, *, url: 
     if seed is not None and identity['seed'] != seed:
         raise SeedGuardError('requested seed differs from the backend column')
     if kind == 'client':
-        guard_seed(level, identity['seed'], **guard)      # the server chose the column: guard what it reports
+        _guard_backend_seed(level, identity['seed'], **guard)  # the server chose the column: guard what it reports
     return NativeBackend(kind, col, level, identity['seed'], warnings)
 
 
