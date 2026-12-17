@@ -106,6 +106,7 @@ _PARAMS['properties']['exposure_s']['maximum'] = _NATIVE_EXPOSURE[1]
 _NATIVE_ACQUIRE = replace(_ACQUIRE_SPEC, parameters=_PARAMS)
 DEFAULT_MAX_STEPS = 5000                                 # L2/L3 block designs need far more than the L1 default 1000
 MIN_CLIENT_TIMEOUT_S = 300.0                             # direct ray tracing (mapB is None) can take minutes
+STARTUP_IDENTITY_TIMEOUT_S = 30.0                        # info()/state() metadata RPCs never ray-trace (< solve.MARGIN_S)
 IDENTIFIABILITY_LABELS = ('well', 'coarse', 'not')
 WELL_BELOW, COARSE_BELOW = 0.10, 0.50                    # reported sigma / prior sigma thresholds
 EXPECTED_PARAMETER_COUNTS = {'L1': 18, 'L2': 33, 'L3': 52}
@@ -683,10 +684,42 @@ def _guard_backend_seed(level: str, seed: Any, *, allow_practice_seed: bool = Fa
     return guard_seed(level, seed, allow_practice_seed=allow_practice_seed, allow_protected_seed=allow_protected_seed)
 
 
+@contextmanager
+def _startup_identity_guard(col: Any, budget_s: float):
+    """Bound startup metadata RPCs (``info``/``state``) by socket timeout and POSIX ``ITIMER_REAL``."""
+    per_rpc = max(0.05, budget_s * 0.5)
+    ok_t, orig = _attempt(getattr, col, 'timeout', _MISSING)
+    orig_num = _finite_number(orig) if ok_t and orig is not _MISSING else None
+    clamped = orig_num is not None and orig_num > per_rpc
+    if clamped:
+        _attempt(setattr, col, 'timeout', per_rpc)
+    use_alarm = (hasattr(signal, 'SIGALRM') and hasattr(signal, 'setitimer')
+                 and threading.current_thread() is threading.main_thread())
+    prev_handler = prev_timer = None
+    if use_alarm:
+        def _on_startup_alarm(_signum: int, _frame: Any) -> None:
+            raise TimeMarginReached('startup identity deadline reached')
+
+        prev_handler = signal.getsignal(signal.SIGALRM)
+        prev_timer = signal.getitimer(signal.ITIMER_REAL)
+        signal.signal(signal.SIGALRM, _on_startup_alarm)
+        signal.setitimer(signal.ITIMER_REAL, max(0.05, budget_s))
+    try:
+        yield
+    finally:
+        if use_alarm:
+            signal.setitimer(signal.ITIMER_REAL, 0.0)
+            signal.signal(signal.SIGALRM, prev_handler)
+            if prev_timer != (0.0, 0.0):
+                signal.setitimer(signal.ITIMER_REAL, *prev_timer)
+        if clamped:
+            _attempt(setattr, col, 'timeout', orig_num)
+
+
 def open_native_backend(kind: str, level: str, seed: int | None = None, *, url: str = 'http://127.0.0.1:8790',
                         timeout_s: float = 600.0, prefer: str = 'edmore', twin_host: str = '127.0.0.1',
                         twin_port: int = 7524, allow_practice_seed: bool = False, allow_protected_seed: bool = False,
-                        mock_flavor: str = 'oracle',
+                        mock_flavor: str = 'oracle', deadline: float | None = None,
                         import_module: Callable[[str], Any] = importlib.import_module) -> NativeBackend:
     """Open one backend and verify its identity. Never calls ``truth()``.
 
@@ -742,7 +775,18 @@ def open_native_backend(kind: str, level: str, seed: int | None = None, *, url: 
         problems = check_client_timeout(col)
         if problems:
             raise NativeAdapterError(problems[0])
-    identity = read_backend_identity(col, warnings)
+    if kind == 'client':
+        budget = min(t, STARTUP_IDENTITY_TIMEOUT_S)
+        if deadline is not None:
+            rem = deadline - time.monotonic()
+            headroom = min(5.0, max(0.05, rem * 0.25)) if rem > 0.0 else 0.0
+            if rem - headroom <= 0.0:
+                raise TimeMarginReached('wall-clock deadline reached before startup')
+            budget = min(budget, max(0.05, rem - headroom))
+        with _startup_identity_guard(col, budget):
+            identity = read_backend_identity(col, warnings)
+    else:
+        identity = read_backend_identity(col, warnings)
     if identity['level'] != level:
         raise NativeAdapterError('backend level differs from the requested level')
     if seed is not None and identity['seed'] != seed:

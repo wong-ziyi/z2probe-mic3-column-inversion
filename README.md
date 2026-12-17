@@ -63,7 +63,7 @@ python -m venv .venv && source .venv/bin/activate
 make install        # pip install -e ".[test]" (CPU only; no large checkpoints to download)
 make replay         # solve.py --help + rebuild unified 6-tab offline dashboard into runs/replay/dashboard.html (< 5 s)
 make verify-stats   # verify all 48 L1/L2/L3 headline numbers + lockfile parity + fail-closed mutation checks (< 1 s)
-make test           # full offline pytest suite (237 passed, 6 optional skipped, 0 failed)
+make test           # full offline pytest suite (238 passed, 6 optional skipped, 0 failed)
 ```
 
 `make dashboard` rebuilds the unified, 6-tab standalone HTML dashboard into `runs/replay/dashboard.html` so local replays keep `git status` clean. Single-level diagnostics remain available via `python scripts/build_column_2_4_dashboard.py --results <results.json> --out <dest.html>`.

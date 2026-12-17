@@ -1785,3 +1785,96 @@ def test_hard_deadline_itimer_interrupts_stalled_policy_compute():
     assert wall < 1.25
     assert env.time_exhausted and env.void and env.acquisitions_used == 1
     assert signal.getsignal(signal.SIGALRM) == prev
+
+
+def test_stalled_startup_through_real_open_enforces_deadline_and_keeps_refusal_retry(solver, tmp_path, monkeypatch):
+    """MF-1 Round-2 closure: real solve._open -> open_native_backend bounds stalled startup info()/state() strictly below deadline."""
+    import http.server
+    import signal
+    import sys
+    import threading
+    import types
+    import urllib.request
+
+    assert adapter.STARTUP_IDENTITY_TIMEOUT_S == 30.0
+    assert adapter.STARTUP_IDENTITY_TIMEOUT_S < solver.MARGIN_S
+
+    release_stall = threading.Event()
+    calls = {'info': 0}
+
+    class _StallingStartupHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_POST(self):
+            nbytes = int(self.headers.get('Content-Length', '0'))
+            body = json.loads(self.rfile.read(nbytes).decode('utf8'))
+            if body['method'] == 'info':
+                calls['info'] += 1
+                release_stall.wait(timeout=15.0)
+                return
+            self.send_error(500)
+
+    class _RawHTTPClient:
+        def __init__(self, host='127.0.0.1', port=8790, timeout=600.0):
+            self.url = f'http://{host}:{port}/call'
+            self.timeout = timeout
+
+        def call(self, method, **args):
+            req = urllib.request.Request(self.url, data=json.dumps({'method': method, 'args': args}).encode('utf8'),
+                                         headers={'Content-Type': 'application/json'})
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return json.loads(resp.read())['result']
+
+        def info(self): return self.call('info')
+        def state(self): return self.call('state')
+
+    fake_pkg = types.ModuleType('mlm3')
+    fake_oracle = types.ModuleType('mlm3.column_oracle')
+    fake_client_mod = types.ModuleType('mlm3.column_oracle.client')
+    fake_client_mod.ColumnClient = _RawHTTPClient
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), _StallingStartupHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    prev = signal.getsignal(signal.SIGALRM)
+    try:
+        out = tmp_path / 'stalled_startup.json'
+        with monkeypatch.context() as mp:
+            mp.setattr(adapter, 'open_native_backend', open_native_backend)
+            mp.setattr(adapter, 'STARTUP_IDENTITY_TIMEOUT_S', 1.0)
+            mp.setattr(solver, '_find_packages', lambda: None)
+            mp.setitem(sys.modules, 'mlm3', fake_pkg)
+            mp.setitem(sys.modules, 'mlm3.column_oracle', fake_oracle)
+            mp.setitem(sys.modules, 'mlm3.column_oracle.client', fake_client_mod)
+            # Runs through the REAL solve._open -> open_native_backend (no _open mock), with client_timeout=600 s.
+            t0 = time.monotonic()
+            rc = solver.main(['--level', 'L1', '--seed', '60', '--url', f'http://127.0.0.1:{port}',
+                              '--time-limit', '121.0', '--client-timeout', '600.0', '--out', str(out)])
+            wall = time.monotonic() - t0
+        assert rc == 1
+        assert wall < 1.5, f'stalled startup exceeded guard: {wall:.2f} s'
+        assert calls['info'] == 1  # stalled timeout is NOT retried (refusal-only retry preserved)
+        saved = validate_submission_payload(json.loads(out.read_text()))
+        assert saved['images'] == 0 and saved['acquisitions'] == 0.0
+        assert saved['estimates'] == solver._nominal('L1')
+        assert signal.getsignal(signal.SIGALRM) == prev
+
+        # Explicit deadline parameter on open_native_backend clamps even tighter than STARTUP_IDENTITY_TIMEOUT_S.
+        calls['info'] = 0
+        with monkeypatch.context() as mp:
+            mp.setitem(sys.modules, 'mlm3', fake_pkg)
+            mp.setitem(sys.modules, 'mlm3.column_oracle', fake_oracle)
+            mp.setitem(sys.modules, 'mlm3.column_oracle.client', fake_client_mod)
+            t1 = time.monotonic()
+            with pytest.raises(NativeAdapterError):
+                open_native_backend('client', 'L1', 60, url=f'http://127.0.0.1:{port}', timeout_s=600.0,
+                                    allow_practice_seed=True, allow_protected_seed=True, deadline=t1 + 0.8)
+            assert time.monotonic() - t1 < 1.1
+        assert signal.getsignal(signal.SIGALRM) == prev
+    finally:
+        release_stall.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
