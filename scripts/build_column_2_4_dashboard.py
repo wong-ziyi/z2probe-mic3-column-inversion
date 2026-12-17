@@ -2133,7 +2133,7 @@ def build_unified_html(repo_root: Path, figures_dir: Path | None = None) -> str:
         f' On Level 3 (52 parameters, 150 frames = 53.033 full acquisitions), paired bidirectional hysteresis sweeps '
         f'plus beam-current and specimen-anchor frames lift idealized 3D ray-tracing CRB to <strong>35/16/1</strong> '
         f'(vs. 34/16/2 camera-only and 37/10/5 organizer camera-only reference), with a 4.72x lift in minimum Fisher '
-        f'eigenvalue from specimen-plane anchors; unseen nonlinear inversion reaches 22.70/19.15/10.15 uncalibrated and '
+        f'eigenvalue when extending the 126-frame low-magnification design with 24 high-magnification frames including 7 specimen anchors (3.22x over specimen-out-only); unseen nonlinear inversion reaches 22.70/19.15/10.15 uncalibrated and '
         f'certifies <strong>{l3_fs_id}</strong> under deployed calibration (c = {l3_fs_c:.4f}; comparator '
         f'{l3_sf_id} at c = {l3_sf_c:.4f}).'
     ) if has_l3 else (
@@ -2452,7 +2452,7 @@ footer {{ border-top:1px solid var(--line); padding:18px 0 32px; font-size:12.5p
         <div class="audit-item">
           <span class="tag tag-info">Regime II · Conservative Cov.</span>
           <h3>Level 2 Unseen Column 143 &amp; Sliding-Column Mode</h3>
-          <p>Fisher eigendecomposition shows specimen-out frames carry a 99.2%-pure rigid axial translation gauge mode lifted 7.6x by 4 specimen frames (4.72x by 7 anchors on Level 3). Column 143 converged along this mode (1.93 mm axial error, chi-squared per valid residual 4.65, score 0.736) while maintaining 100% calibrated 2-sigma coverage at scale x2.913.</p>
+          <p>Fisher eigendecomposition shows Level 2 specimen-out frames carry a collective axial translation mode (|cos| = 0.992) lifted 7.6x by 4 specimen frames; on Level 3, extending the 126-frame low-magnification design with 24 high-magnification frames including 7 specimen anchors lifts the weakest eigenvalue 4.72x (3.22x over specimen-out-only). Column 143 converged along this mode (1.93 mm axial error, chi-squared per valid residual 4.65, score 0.736) while maintaining 100% calibrated 2-sigma coverage at scale x2.913.</p>
         </div>
         {l3_forensic_cards}
       </div>
@@ -2496,7 +2496,7 @@ footer {{ border-top:1px solid var(--line); padding:18px 0 32px; font-size:12.5p
 
     <div class="card">
       <h2>Scope, Provenance, Empirical Limits &amp; Offline CPU Reproduction</h2>
-      <p>All measurements come from the simulated 300 keV EDMORE/emtwin digital twin; transfer to physical Titan 300 or JEOL columns (including detector point-spread functions, thermal drift, and minor-loop hysteresis) remains future work. At n = 20 unseen columns per level, Fisher-vs-fixed paired raw confidence intervals span zero (Level 1 static -0.039 to +0.059, active -0.013 to +0.075; Level 2 axial -0.140 to +0.346 mm, score -0.018 to +0.059, sign test p = 0.26). Deployed coverage trails nominal on Level 3 (88.9%, min 53.8%) and Level 1 (92.5%, min 22.2%), while Level 2's 99.7% coverage reflects two calibration columns lifting scale from leave-one-out 1.65/1.93 to 2.913. {l3_limit_sentence}</p>
+      <p>All measurements come from the simulated 300 keV EDMORE/emtwin digital twin; transfer to physical Titan 300 or JEOL columns (including detector point-spread functions, thermal drift, and minor-loop hysteresis) remains future work. At n = 20 unseen columns per level, Fisher-vs-fixed paired raw confidence intervals span zero (Level 1 static -0.039 to +0.059, active -0.013 to +0.075; Level 2 axial -0.140 to +0.346 mm, raw score -0.018 to +0.059, calibrated total 13/20 wins with two-sided sign test p = 0.26). Deployed coverage trails nominal on Level 3 (88.9%, min 53.8%) and Level 1 (92.5%, min 22.2%), while Level 2's 99.7% coverage reflects two calibration columns lifting scale from leave-one-out 1.65/1.93 to 2.913. {l3_limit_sentence}</p>
       <p><strong>Provenance &amp; attribution:</strong> All Challenge 2.4 solvers (Levels 1–3), smooth 3D RK4 models, Fisher ordering, split calibration, solve.py adapter, unseen benchmarks, figures, GIFs, dashboard, report, and video were built Dec 15–17; the generic subprocess-isolation shell (evaluator.py, episode.py, instrument.py, log.py, tasks.py, tools.py) comes from our pre-hackathon MIT-licensed preparation framework. External Apache-2.0 simulators (EDMORE 82263a15 &amp; MLM3_Challenges 7043f1dd) are never vendored; companion video narration uses open-source IndexTTS 2.5 (Apache-2.0) in Member 1's voice (audio only). Team Z² Probe directed design, validation, and submission decisions with AI coding and editorial assistants.</p>
       <pre>make install        # Install MIT package &amp; pytest (CPU only, 0 neural model weights)
 make replay         # Verify solve.py CLI &amp; rebuild this HTML dashboard offline (&lt; 5 s)
