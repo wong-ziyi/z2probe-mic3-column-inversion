@@ -47,7 +47,9 @@ import json
 import math
 import os
 import re
+import signal
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from copy import deepcopy
@@ -849,6 +851,7 @@ class NativeColumnPolicyEnv:
         self.policy_report: dict[str, Any] = {}
         self.timings = {'design_s': 0.0, 'solve_s': 0.0}
         self._token: int | None = None
+        self._initializing = True
         try:
             identity = self._identity()
             self._backend_used0 = identity['acquisitions']
@@ -868,6 +871,8 @@ class NativeColumnPolicyEnv:
         except NativeAdapterError:
             self.void = True
             raise
+        finally:
+            self._initializing = False
         self.task = {'name': ColumnInversionTask.name, 'description': ColumnInversionTask.description,
                      'level': level, 'max_steps': max_steps, 'max_acquisitions': self.max_acquisitions}
         hidden = HIDDEN_PARAMETERS[level]
@@ -886,17 +891,68 @@ class NativeColumnPolicyEnv:
         self.void = True
         return NativeAdapterError(message)
 
+    def _deadline_headroom(self, remaining: float) -> float:
+        return min(5.0, max(0.05, remaining * 0.25)) if remaining > 0.0 else 0.0
+
+    @contextmanager
+    def _clamped_timeout(self):
+        if self._deadline is None:
+            yield None, 0.0
+            return
+        remaining = self._deadline - time.monotonic()
+        headroom = self._deadline_headroom(remaining)
+        cap = remaining - headroom
+        if cap <= 0.0:
+            if self._initializing:
+                yield None, 0.0
+                return
+            self.time_exhausted = True
+            self.void = True
+            raise TimeMarginReached('wall-clock deadline reached')
+        col = self.__col
+        ok_t, orig = _attempt(getattr, col, 'timeout', _MISSING)
+        orig_num = _finite_number(orig) if ok_t and orig is not _MISSING else None
+        clamped = orig_num is not None and orig_num > cap
+        if clamped:
+            _attempt(setattr, col, 'timeout', max(0.05, cap))
+        try:
+            yield max(0.05, cap), headroom
+        finally:
+            if clamped:
+                _attempt(setattr, col, 'timeout', orig_num)
+
+    def _hit_hard_deadline(self, started: float, cap: float | None, headroom: float) -> bool:
+        if self.time_exhausted:
+            return True
+        if self._deadline is None or cap is None:
+            return False
+        after_rem = self._deadline - time.monotonic()
+        elapsed = time.monotonic() - started
+        return after_rem <= headroom + min(0.5, headroom) or elapsed >= max(0.0, cap - 0.1)
+
     def _call(self, method: str, *args: Any, **kwargs: Any) -> Any:
         col = self.__col
-        ok, result = _attempt(lambda: getattr(col, method)(*args, **kwargs))
+        started = time.monotonic()
+        with self._clamped_timeout() as (cap, headroom):
+            ok, result = _attempt(lambda: getattr(col, method)(*args, **kwargs))
         if not ok:
+            if self._hit_hard_deadline(started, cap, headroom):
+                self.time_exhausted = True
+                self.void = True
+                raise TimeMarginReached('wall-clock deadline reached during backend call')
             raise self._fatal(f'backend {method} failed; episode stopped')      # raised outside any handler
         return result
 
     def _identity(self) -> dict[str, Any]:
         col = self.__col
-        ok, identity = _attempt(read_backend_identity, col, self.warnings)
+        started = time.monotonic()
+        with self._clamped_timeout() as (cap, headroom):
+            ok, identity = _attempt(read_backend_identity, col, self.warnings)
         if not ok:
+            if self._hit_hard_deadline(started, cap, headroom):
+                self.time_exhausted = True
+                self.void = True
+                raise TimeMarginReached('wall-clock deadline reached during backend identity check')
             raise self._fatal('backend identity could not be verified; episode stopped')
         if identity['level'] != self.level or identity['seed'] != self.__seed:
             raise self._fatal('backend reports a different level or column than requested')
@@ -1184,18 +1240,54 @@ def load_policy_entrypoint(spec: str, import_module: Callable[[str], Any] = impo
     return fn
 
 
+@contextmanager
+def _hard_deadline_timer(env: NativeColumnPolicyEnv):
+    """Enforce ``env._deadline`` via POSIX ``ITIMER_REAL`` on the main thread (defense-in-depth over socket clamping)."""
+    if (env._deadline is None or not hasattr(signal, 'SIGALRM') or not hasattr(signal, 'setitimer')
+            or threading.current_thread() is not threading.main_thread()):
+        yield
+        return
+    remaining = env._deadline - time.monotonic()
+    headroom = env._deadline_headroom(remaining)
+    budget = remaining - headroom * 0.5
+    if budget <= 0.0:
+        env.time_exhausted = True
+        env.void = True
+        raise TimeMarginReached('wall-clock deadline reached')
+
+    def _on_alarm(_signum: int, _frame: Any) -> None:
+        env.time_exhausted = True
+        env.void = True
+        raise TimeMarginReached('hard wall-clock deadline reached')
+
+    prev_handler = signal.getsignal(signal.SIGALRM)
+    prev_timer = signal.getitimer(signal.ITIMER_REAL)
+    signal.signal(signal.SIGALRM, _on_alarm)
+    signal.setitimer(signal.ITIMER_REAL, max(0.05, budget))
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+        signal.signal(signal.SIGALRM, prev_handler)
+        if prev_timer != (0.0, 0.0):
+            signal.setitimer(signal.ITIMER_REAL, *prev_timer)
+
+
 def run_native_policy(policy_fn: Callable[[Any], dict], env: NativeColumnPolicyEnv) -> NativeRunResult:
     """Run ``policy_fn(facade)``, close the facade, reconcile the acquisition count, return raw estimates + report."""
     start = time.perf_counter()
-    env.check_time()
-    facade = env.facade()
-    try:
-        estimates = policy_fn(facade)
-    finally:
-        env.close()
-    if env.void:                                         # also when the policy swallowed the adapter's error
-        raise NativeAdapterError(_STOPPED)
-    used = env.reconcile()
+    with _hard_deadline_timer(env):
+        env.check_time()
+        facade = env.facade()
+        try:
+            estimates = policy_fn(facade)
+        finally:
+            env.close()
+        if env.void and env.time_exhausted:
+            raise TimeMarginReached('wall-clock deadline reached')
+        if env.void:                                         # also when the policy swallowed the adapter's error
+            raise NativeAdapterError(_STOPPED)
+        used = env.reconcile()
     timings = {**env.timings, 'wall_s': time.perf_counter() - start}
     return NativeRunResult(estimates if isinstance(estimates, dict) else {}, dict(env.policy_report), used, env.budget_used,
                            env.steps, env.rejected_calls, timings, list(env.warnings))

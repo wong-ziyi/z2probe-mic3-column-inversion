@@ -1637,3 +1637,151 @@ def test_organizer_full_range_seeds_allowed_while_internal_guard_intact(monkeypa
             open_native_backend('oracle', 'L1', denied, allow_practice_seed=True, import_module=fake_bad)
         with pytest.raises(SeedGuardError, match='denied'):
             guard_seed('L1', denied, allow_practice_seed=True, allow_protected_seed=True)
+
+
+def test_stalled_http_server_enforces_hard_deadline_and_records_spend(solver, tmp_path, monkeypatch):
+    """MF-1 regression: a stalled HTTP /call cannot exceed deadline even with client timeout=600 s; fallback JSON keeps true spend."""
+    import base64
+    import http.server
+    import threading
+    import urllib.request
+    import zlib
+
+    mock_col = SyntheticMockColumn('L1', 60, flavor='client')
+    release_stall = threading.Event()
+    acquire_calls = {'n': 0}
+
+    class _StallingRPCHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_POST(self):
+            if self.path != '/call':
+                self.send_error(404)
+                return
+            nbytes = int(self.headers.get('Content-Length', '0'))
+            body = json.loads(self.rfile.read(nbytes).decode('utf8'))
+            method, kwargs = body['method'], body.get('args', {})
+            if method == 'acquire':
+                acquire_calls['n'] += 1
+                if acquire_calls['n'] >= 2:
+                    release_stall.wait(timeout=15.0)
+                    return
+                rep = mock_col.acquire(**kwargs)
+                img = rep.pop('image')
+                rep['image_b64'] = base64.b64encode(zlib.compress(img.tobytes())).decode('ascii')
+                rep['shape'] = list(img.shape)
+                rep['dtype'] = str(img.dtype)
+                result = rep
+            else:
+                result = getattr(mock_col, method)(**kwargs)
+            payload = json.dumps({'ok': True, 'result': result}).encode('utf8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    class _HTTPColumnClient:
+        def __init__(self, host='127.0.0.1', port=8790, timeout=600.0):
+            self.url = f'http://{host}:{port}/call'
+            self.timeout = timeout
+
+        def call(self, method, **args):
+            req = urllib.request.Request(self.url, data=json.dumps({'method': method, 'args': args}).encode('utf8'),
+                                         headers={'Content-Type': 'application/json'})
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                out = json.loads(resp.read())
+            if not out.get('ok'):
+                raise RuntimeError(out.get('error'))
+            return out['result']
+
+        def info(self): return self.call('info')
+        def state(self): return self.call('state')
+        def nominal(self): return self.call('nominal')
+        def hidden_parameters(self): return self.call('hidden_parameters')
+        def set_lens(self, name, excitation): return self.call('set_lens', name=name, excitation=excitation)
+        def set_deflector(self, name, x, y): return self.call('set_deflector', name=name, x=x, y=y)
+        def set_specimen(self, inserted): return self.call('set_specimen', inserted=inserted)
+        def set_ht_offset(self, volts): return self.call('set_ht_offset', volts=volts)
+        def reset(self): return self.call('reset')
+
+        def acquire(self, exposure_s=0.01, binning=8):
+            r = self.call('acquire', exposure_s=exposure_s, binning=binning)
+            raw = zlib.decompress(base64.b64decode(r.pop('image_b64')))
+            r['image'] = np.frombuffer(raw, dtype=np.dtype(r.pop('dtype'))).reshape(tuple(r.pop('shape')))
+            return r
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), _StallingRPCHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # 1. Direct NativeColumnPolicyEnv + run_native_policy against stalled HTTP server (client timeout=600 s).
+        client = _HTTPColumnClient('127.0.0.1', port, timeout=600.0)
+        t0 = time.monotonic()
+        env = NativeColumnPolicyEnv(client, 'L1', seed=60, max_acquisitions=100.0,
+                                    deadline=t0 + 2.0, safety_margin=0.0)
+
+        def _two_acquire_policy(facade):
+            assert facade.act('acquire', exposure_s=0.01, binning=8)['ok']
+            facade.act('acquire', exposure_s=0.01, binning=8)  # stalls server; must abort < 2.0 s
+            return nominal_prior_baseline(facade)
+
+        with pytest.raises(adapter.TimeMarginReached):
+            run_native_policy(_two_acquire_policy, env)
+        wall = time.monotonic() - t0
+        assert wall < 2.0, f'stalled HTTP exceeded hard deadline: {wall:.2f} s'
+        assert env.time_exhausted and env.void
+        assert env.acquisitions_used == 2 and env.budget_used > 0.0
+        assert client.timeout == 600.0  # restored after clamped call
+
+        # 2. End-to-end solve.py CLI writes refreshed atomic fallback JSON with true spend and exits 0 < time_limit.
+        mock_col.acquisitions = 0
+        acquire_calls['n'] = 0
+        out = tmp_path / 'stalled_l1.json'
+
+        def _open_http(_args, _deadline):
+            return adapter.NativeBackend('client', _HTTPColumnClient('127.0.0.1', port, timeout=600.0), 'L1', 60)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(solver, 'MARGIN_S', 0.0)
+            mp.setattr(solver, '_open', _open_http)
+            mp.setattr(solver, '_policy', lambda _a: _two_acquire_policy)
+            mp.setattr(solver, '_calibration', lambda _a, _p: 1.0)
+            t1 = time.monotonic()
+            rc = solver.main(['--level', 'L1', '--seed', '60', '--url', f'http://127.0.0.1:{port}',
+                              '--time-limit', '2.0', '--out', str(out)])
+            wall_cli = time.monotonic() - t1
+        assert rc == 0 and wall_cli < 2.0
+        saved = validate_submission_payload(json.loads(out.read_text()))
+        assert saved['images'] == 2 and saved['acquisitions'] > 0.0
+        assert saved['estimates'] == solver._nominal('L1')
+    finally:
+        release_stall.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_hard_deadline_itimer_interrupts_stalled_policy_compute():
+    """Hard ITIMER_REAL guard interrupts a policy hanging in Python compute even when backend has no socket timeout."""
+    import signal
+
+    col = SyntheticMockColumn('L1', 60, flavor='oracle')
+    t0 = time.monotonic()
+    env = NativeColumnPolicyEnv(col, 'L1', seed=60, max_acquisitions=100.0,
+                                deadline=t0 + 1.2, safety_margin=0.0)
+    prev = signal.getsignal(signal.SIGALRM)
+
+    def _hanging_policy(facade):
+        assert facade.act('acquire', exposure_s=0.01, binning=8)['ok']
+        time.sleep(10.0)
+        return nominal_prior_baseline(facade)
+
+    with pytest.raises(adapter.TimeMarginReached):
+        run_native_policy(_hanging_policy, env)
+    wall = time.monotonic() - t0
+    assert wall < 1.25
+    assert env.time_exhausted and env.void and env.acquisitions_used == 1
+    assert signal.getsignal(signal.SIGALRM) == prev
